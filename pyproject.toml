@@ -54,6 +54,7 @@ dev = [
 
 [project.scripts]
 nanobot-cli = "nanobot_cli.cli.commands:app"
+nanobot-client = "nanobot_cli.client:main"
 
 [build-system]
 requires = ["hatchling"]

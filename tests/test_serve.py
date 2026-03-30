@@ -1,0 +1,453 @@
+"""Comprehensive tests for the nanobot-cli REST API serve mode.
+
+Covers all five endpoints exposed by ``nanobot_cli.api.server.create_app``:
+    GET  /health
+    POST /chat
+    POST /chat/stream
+    GET  /sessions
+    DELETE /sessions/{session_id}
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from typing import Any
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+import nanobot_cli
+from nanobot_cli.bus.events import OutboundMessage
+from tests.conftest import InMemorySessionManager, _default_outbound
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def parse_sse_events(body: bytes) -> list[dict[str, Any]]:
+    """Parse ``data: {json}\\n\\n`` SSE lines into a list of dicts."""
+    events: list[dict[str, Any]] = []
+    for line in body.decode().splitlines():
+        line = line.strip()
+        if line.startswith("data: "):
+            events.append(json.loads(line[len("data: "):]))
+    return events
+
+
+# ===================================================================
+# A. GET /health
+# ===================================================================
+
+class TestHealth:
+
+    async def test_health_returns_ok(self, client: httpx.AsyncClient):
+        r = await client.get("/health")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["status"] == "ok"
+        assert data["version"] == "0.1.0"
+
+    async def test_health_version_matches_package(self, client: httpx.AsyncClient):
+        r = await client.get("/health")
+        assert r.json()["version"] == nanobot_cli.__version__
+
+
+# ===================================================================
+# B. POST /chat  (synchronous)
+# ===================================================================
+
+class TestChat:
+
+    async def test_chat_basic_response(self, client: httpx.AsyncClient):
+        r = await client.post("/chat", json={"message": "Hi"})
+        assert r.status_code == 200
+        data = r.json()
+        assert data["response"] == "Hello from agent"
+        assert data["session_id"]  # non-empty
+        assert data["usage"] == {"input_tokens": 10, "output_tokens": 5}
+
+    async def test_chat_auto_generates_session_id(
+        self, client: httpx.AsyncClient, mock_agent_loop: AsyncMock,
+    ):
+        r = await client.post("/chat", json={"message": "Hi"})
+        sid = r.json()["session_id"]
+        assert len(sid) == 12  # uuid4()[:12]
+
+        call_kwargs = mock_agent_loop.process_direct.call_args
+        assert call_kwargs.kwargs["session_key"] == f"api:{sid}"
+
+    async def test_chat_custom_session_id(
+        self, client: httpx.AsyncClient, mock_agent_loop: AsyncMock,
+    ):
+        r = await client.post("/chat", json={"message": "Hi", "session_id": "my-session"})
+        assert r.json()["session_id"] == "my-session"
+
+        call_kwargs = mock_agent_loop.process_direct.call_args
+        assert call_kwargs.kwargs["session_key"] == "api:my-session"
+
+    async def test_chat_custom_channel(
+        self, client: httpx.AsyncClient, mock_agent_loop: AsyncMock,
+    ):
+        r = await client.post(
+            "/chat",
+            json={"message": "Hi", "session_id": "s1", "channel": "telegram"},
+        )
+        assert r.status_code == 200
+        call_kwargs = mock_agent_loop.process_direct.call_args
+        assert call_kwargs.kwargs["session_key"] == "telegram:s1"
+        assert call_kwargs.kwargs["channel"] == "telegram"
+
+    async def test_chat_custom_chat_id(
+        self, client: httpx.AsyncClient, mock_agent_loop: AsyncMock,
+    ):
+        await client.post(
+            "/chat",
+            json={"message": "Hi", "session_id": "s1", "chat_id": "room42"},
+        )
+        call_kwargs = mock_agent_loop.process_direct.call_args
+        assert call_kwargs.kwargs["chat_id"] == "room42"
+
+    async def test_chat_agent_returns_none(
+        self, client: httpx.AsyncClient, mock_agent_loop: AsyncMock,
+    ):
+        mock_agent_loop.process_direct.return_value = None
+        r = await client.post("/chat", json={"message": "Hi"})
+        assert r.status_code == 200
+        data = r.json()
+        assert data["response"] == ""
+        assert data["usage"] == {}
+
+    async def test_chat_agent_returns_no_usage(
+        self, client: httpx.AsyncClient, mock_agent_loop: AsyncMock,
+    ):
+        mock_agent_loop.process_direct.return_value = _default_outbound(metadata={})
+        r = await client.post("/chat", json={"message": "Hi"})
+        assert r.json()["usage"] == {}
+
+    async def test_chat_missing_message_field(self, client: httpx.AsyncClient):
+        r = await client.post("/chat", json={})
+        assert r.status_code == 422
+
+    async def test_chat_passes_correct_kwargs(
+        self, client: httpx.AsyncClient, mock_agent_loop: AsyncMock,
+    ):
+        await client.post(
+            "/chat",
+            json={
+                "message": "Say hello",
+                "session_id": "s1",
+                "channel": "web",
+                "chat_id": "room1",
+            },
+        )
+        call_kwargs = mock_agent_loop.process_direct.call_args.kwargs
+        assert call_kwargs["content"] == "Say hello"
+        assert call_kwargs["session_key"] == "web:s1"
+        assert call_kwargs["channel"] == "web"
+        assert call_kwargs["chat_id"] == "room1"
+        # Sync endpoint should NOT pass streaming callbacks
+        assert "on_progress" not in call_kwargs
+        assert "on_stream" not in call_kwargs
+        assert "on_stream_end" not in call_kwargs
+
+
+# ===================================================================
+# C. POST /chat/stream  (SSE)
+# ===================================================================
+
+class TestChatStream:
+
+    async def test_stream_basic_sse_format(self, client: httpx.AsyncClient):
+        r = await client.post("/chat/stream", json={"message": "Hi"})
+        assert r.status_code == 200
+        assert r.headers["content-type"].startswith("text/event-stream")
+        assert r.headers.get("cache-control") == "no-cache"
+        assert r.headers.get("x-accel-buffering") == "no"
+
+    async def test_stream_done_event_content(self, client: httpx.AsyncClient):
+        r = await client.post(
+            "/chat/stream", json={"message": "Hi", "session_id": "s1"},
+        )
+        events = parse_sse_events(r.content)
+        done = [e for e in events if e["type"] == "done"]
+        assert len(done) == 1
+        assert done[0]["response"] == "Hello from agent"
+        assert done[0]["session_id"] == "s1"
+        assert done[0]["usage"] == {"input_tokens": 10, "output_tokens": 5}
+
+    async def test_stream_delta_events(
+        self, client: httpx.AsyncClient, mock_agent_loop: AsyncMock,
+    ):
+        async def fake_process(content, session_key, channel, chat_id, **kw):
+            if kw.get("on_stream"):
+                await kw["on_stream"]("chunk1")
+                await kw["on_stream"]("chunk2")
+            if kw.get("on_stream_end"):
+                await kw["on_stream_end"]()
+            return _default_outbound(content="chunk1chunk2")
+
+        mock_agent_loop.process_direct.side_effect = fake_process
+        r = await client.post("/chat/stream", json={"message": "Hi"})
+        events = parse_sse_events(r.content)
+
+        types = [e["type"] for e in events]
+        assert types == ["delta", "delta", "stream_end", "done"]
+        assert events[0]["content"] == "chunk1"
+        assert events[1]["content"] == "chunk2"
+
+    async def test_stream_progress_event(
+        self, client: httpx.AsyncClient, mock_agent_loop: AsyncMock,
+    ):
+        async def fake_process(content, session_key, channel, chat_id, **kw):
+            if kw.get("on_progress"):
+                await kw["on_progress"]("Thinking...")
+            return _default_outbound()
+
+        mock_agent_loop.process_direct.side_effect = fake_process
+        r = await client.post("/chat/stream", json={"message": "Hi"})
+        events = parse_sse_events(r.content)
+
+        progress = [e for e in events if e["type"] == "progress"]
+        assert len(progress) == 1
+        assert progress[0]["content"] == "Thinking..."
+
+    async def test_stream_on_stream_end_resuming_suppressed(
+        self, client: httpx.AsyncClient, mock_agent_loop: AsyncMock,
+    ):
+        """on_stream_end(resuming=True) should NOT emit a stream_end event."""
+        async def fake_process(content, session_key, channel, chat_id, **kw):
+            if kw.get("on_stream"):
+                await kw["on_stream"]("a")
+            if kw.get("on_stream_end"):
+                await kw["on_stream_end"](resuming=True)  # suppressed
+                await kw["on_stream_end"]()                # emitted
+            return _default_outbound(content="a")
+
+        mock_agent_loop.process_direct.side_effect = fake_process
+        r = await client.post("/chat/stream", json={"message": "Hi"})
+        events = parse_sse_events(r.content)
+
+        stream_ends = [e for e in events if e["type"] == "stream_end"]
+        assert len(stream_ends) == 1
+
+    async def test_stream_agent_returns_none(
+        self, client: httpx.AsyncClient, mock_agent_loop: AsyncMock,
+    ):
+        mock_agent_loop.process_direct.return_value = None
+        r = await client.post("/chat/stream", json={"message": "Hi"})
+        events = parse_sse_events(r.content)
+        done = [e for e in events if e["type"] == "done"]
+        assert len(done) == 1
+        assert done[0]["response"] == ""
+        assert done[0]["usage"] == {}
+
+    async def test_stream_agent_raises_exception(
+        self, client: httpx.AsyncClient, mock_agent_loop: AsyncMock,
+    ):
+        mock_agent_loop.process_direct.side_effect = RuntimeError("LLM failed")
+        r = await client.post("/chat/stream", json={"message": "Hi"})
+        events = parse_sse_events(r.content)
+
+        error = [e for e in events if e["type"] == "error"]
+        assert len(error) == 1
+        assert "LLM failed" in error[0]["error"]
+        assert not any(e["type"] == "done" for e in events)
+
+    async def test_stream_session_id_in_done(self, client: httpx.AsyncClient):
+        r = await client.post(
+            "/chat/stream", json={"message": "Hi", "session_id": "custom-id"},
+        )
+        events = parse_sse_events(r.content)
+        done = [e for e in events if e["type"] == "done"][0]
+        assert done["session_id"] == "custom-id"
+
+    async def test_stream_auto_session_id_in_done(self, client: httpx.AsyncClient):
+        r = await client.post("/chat/stream", json={"message": "Hi"})
+        events = parse_sse_events(r.content)
+        done = [e for e in events if e["type"] == "done"][0]
+        assert len(done["session_id"]) == 12
+
+    async def test_stream_callbacks_are_passed(
+        self, client: httpx.AsyncClient, mock_agent_loop: AsyncMock,
+    ):
+        captured: dict[str, Any] = {}
+
+        async def fake_process(content, session_key, channel, chat_id, **kw):
+            captured.update(kw)
+            return _default_outbound()
+
+        mock_agent_loop.process_direct.side_effect = fake_process
+        await client.post("/chat/stream", json={"message": "Hi"})
+
+        assert callable(captured.get("on_progress"))
+        assert callable(captured.get("on_stream"))
+        assert callable(captured.get("on_stream_end"))
+
+    async def test_stream_empty_message_is_valid(self, client: httpx.AsyncClient):
+        r = await client.post("/chat/stream", json={"message": ""})
+        assert r.status_code == 200
+
+
+# ===================================================================
+# D. GET /sessions
+# ===================================================================
+
+class TestSessionsList:
+
+    async def test_sessions_empty(self, client: httpx.AsyncClient):
+        r = await client.get("/sessions")
+        assert r.status_code == 200
+        assert r.json() == []
+
+    async def test_sessions_with_data(
+        self,
+        client: httpx.AsyncClient,
+        mock_session_manager: InMemorySessionManager,
+    ):
+        session = mock_session_manager.get_or_create("api:sess1")
+        session.add_message("user", "Hello")
+        session.add_message("assistant", "Hi there")
+
+        r = await client.get("/sessions")
+        data = r.json()
+        assert len(data) == 1
+        assert data[0]["session_id"] == "sess1"
+        assert data[0]["messages"] == 2
+        # updated_at should be a valid ISO timestamp
+        datetime.fromisoformat(data[0]["updated_at"])
+
+    async def test_sessions_display_id_strips_channel_prefix(
+        self,
+        client: httpx.AsyncClient,
+        mock_session_manager: InMemorySessionManager,
+    ):
+        mock_session_manager.get_or_create("telegram:abc123")
+        r = await client.get("/sessions")
+        assert r.json()[0]["session_id"] == "abc123"
+
+    async def test_sessions_multiple(
+        self,
+        client: httpx.AsyncClient,
+        mock_session_manager: InMemorySessionManager,
+    ):
+        s1 = mock_session_manager.get_or_create("api:one")
+        s1.add_message("user", "msg1")
+        s2 = mock_session_manager.get_or_create("api:two")
+        s2.add_message("user", "msg2")
+        s2.add_message("assistant", "reply")
+
+        r = await client.get("/sessions")
+        data = r.json()
+        assert len(data) == 2
+        ids = {d["session_id"] for d in data}
+        assert ids == {"one", "two"}
+
+
+# We need datetime import for the ISO check above
+from datetime import datetime
+
+
+# ===================================================================
+# E. DELETE /sessions/{session_id}
+# ===================================================================
+
+class TestDeleteSession:
+
+    async def test_delete_session_success(
+        self,
+        client: httpx.AsyncClient,
+        mock_session_manager: InMemorySessionManager,
+    ):
+        session = mock_session_manager.get_or_create("api:sess1")
+        session.add_message("user", "Hello")
+
+        r = await client.delete("/sessions/sess1")
+        assert r.status_code == 200
+        assert r.json() == {"status": "cleared", "session_id": "sess1"}
+        assert len(session.messages) == 0
+
+    async def test_delete_session_not_found(self, client: httpx.AsyncClient):
+        r = await client.delete("/sessions/nonexistent")
+        assert r.status_code == 404
+        assert "not found" in r.json()["detail"].lower() or "empty" in r.json()["detail"].lower()
+
+    async def test_delete_session_already_empty(
+        self,
+        client: httpx.AsyncClient,
+        mock_session_manager: InMemorySessionManager,
+    ):
+        mock_session_manager.get_or_create("api:empty-sess")  # no messages
+        r = await client.delete("/sessions/empty-sess")
+        assert r.status_code == 404
+
+    async def test_delete_session_custom_channel(
+        self,
+        client: httpx.AsyncClient,
+        mock_session_manager: InMemorySessionManager,
+    ):
+        session = mock_session_manager.get_or_create("telegram:s1")
+        session.add_message("user", "Hello")
+
+        r = await client.delete("/sessions/s1", params={"channel": "telegram"})
+        assert r.status_code == 200
+        assert len(session.messages) == 0
+
+    async def test_delete_session_calls_save(
+        self,
+        client: httpx.AsyncClient,
+        mock_session_manager: InMemorySessionManager,
+    ):
+        session = mock_session_manager.get_or_create("api:s1")
+        session.add_message("user", "Hello")
+
+        await client.delete("/sessions/s1")
+        assert len(mock_session_manager.save_calls) == 1
+        assert mock_session_manager.save_calls[0].key == "api:s1"
+
+
+# ===================================================================
+# F. Edge Cases
+# ===================================================================
+
+class TestEdgeCases:
+
+    async def test_chat_concurrent_requests_serialized(
+        self, client: httpx.AsyncClient, mock_agent_loop: AsyncMock,
+    ):
+        """Two concurrent /chat POSTs should be serialized by the lock."""
+        timestamps: list[tuple[float, float]] = []
+
+        async def slow_process(content, session_key, channel, chat_id, **kw):
+            start = time.monotonic()
+            await asyncio.sleep(0.05)
+            end = time.monotonic()
+            timestamps.append((start, end))
+            return _default_outbound()
+
+        mock_agent_loop.process_direct.side_effect = slow_process
+
+        await asyncio.gather(
+            client.post("/chat", json={"message": "A"}),
+            client.post("/chat", json={"message": "B"}),
+        )
+
+        assert len(timestamps) == 2
+        # Second call should start after first ends (serialized)
+        first, second = sorted(timestamps, key=lambda t: t[0])
+        assert second[0] >= first[1] - 0.01  # small tolerance
+
+    async def test_unknown_endpoint_returns_404(self, client: httpx.AsyncClient):
+        r = await client.get("/nonexistent")
+        assert r.status_code == 404
+
+    async def test_chat_extra_fields_ignored(self, client: httpx.AsyncClient):
+        r = await client.post(
+            "/chat",
+            json={"message": "Hi", "extra_field": "should be ignored"},
+        )
+        assert r.status_code == 200
+        assert r.json()["response"] == "Hello from agent"

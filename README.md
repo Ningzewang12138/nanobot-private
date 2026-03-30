@@ -8,6 +8,7 @@ nanobot-cli is a stripped-down, CLI-focused fork of [nanobot](https://github.com
 
 - **Interactive CLI agent** with streaming output, markdown rendering, and command history
 - **REST API server** with sync/streaming endpoints, session management, and Swagger docs
+- **Terminal chat client** for the REST API — streaming, session management, Markdown rendering
 - **25+ LLM providers** including Anthropic, OpenAI, DeepSeek, Ollama, Gemini, Groq, and more
 - **Tool system** - file operations, shell execution, web search/fetch, MCP servers, cron scheduling
 - **Memory & context** - long-term memory consolidation, session history, skill-based knowledge injection
@@ -153,6 +154,55 @@ for line in resp.iter_lines():
 - Max concurrency is configurable via the `NANOBOT_MAX_CONCURRENT_REQUESTS` environment variable (default: 3).
 - The server uses Uvicorn as the ASGI server.
 
+## Terminal Chat Client
+
+A standalone interactive terminal client that connects to the REST API server.
+
+### Starting the Client
+
+```bash
+# Default — connects to http://127.0.0.1:8000
+nanobot-client
+
+# Or run as a Python module
+python -m nanobot_cli.client
+
+# Custom server URL
+nanobot-client --url http://127.0.0.1:8321
+
+# Resume an existing session
+nanobot-client --session my-session
+
+# Disable streaming (use synchronous /chat endpoint)
+nanobot-client --no-stream
+
+# Disable markdown rendering
+nanobot-client --no-markdown
+```
+
+### Client Commands
+
+| Command | Description |
+|---------|-------------|
+| `/help` | Show help message |
+| `/new` | Start a new session |
+| `/sessions` | List all active sessions |
+| `/switch <id>` | Switch to an existing session |
+| `/delete <id>` | Delete a session |
+| `/status` | Show connection and session status |
+| `/clear` | Clear the terminal screen |
+| `/markdown` | Toggle markdown rendering on/off |
+| `/exit` | Quit the client |
+
+### Features
+
+- **Streaming output** with Rich Live + Markdown rendering and thinking spinner
+- **Session management** — create, list, switch, delete sessions without leaving the chat
+- **Sync mode** (`--no-stream`) for environments where SSE is not ideal
+- **Token usage display** in sync mode (input/output tokens)
+- **Windows compatible** — UTF-8 encoding, TTY/pipe auto-detection
+- **Graceful error handling** — connection loss, HTTP errors, keyboard interrupt
+
 ## Configuration
 
 Configuration is stored at `~/.nanobot/config.json`. Key settings:
@@ -196,6 +246,7 @@ nanobot_cli/
   api/           # REST API server (FastAPI endpoints)
   bus/           # Internal message bus (async queue)
   cli/           # CLI interface (Typer + prompt_toolkit)
+  client.py      # Terminal chat client for the REST API
   command/       # Slash command routing (/stop, /new, /help, /status)
   config/        # Pydantic configuration schema & loader
   cron/          # Scheduled task service
