@@ -7,6 +7,7 @@ nanobot-cli is a stripped-down, CLI-focused fork of [nanobot](https://github.com
 ## Features
 
 - **Interactive CLI agent** with streaming output, markdown rendering, and command history
+- **REST API server** with sync/streaming endpoints, session management, and Swagger docs
 - **25+ LLM providers** including Anthropic, OpenAI, DeepSeek, Ollama, Gemini, Groq, and more
 - **Tool system** - file operations, shell execution, web search/fetch, MCP servers, cron scheduling
 - **Memory & context** - long-term memory consolidation, session history, skill-based knowledge injection
@@ -48,6 +49,110 @@ nanobot-cli status
 nanobot-cli provider login openai-codex
 ```
 
+## REST API Server (Serve Mode)
+
+nanobot-cli includes a built-in REST API server powered by FastAPI, allowing you to interact with the agent over HTTP.
+
+### Starting the Server
+
+```bash
+# Start on default port 8000
+nanobot-cli serve
+
+# Custom host and port
+nanobot-cli serve --host 127.0.0.1 --port 8321
+
+# Enable runtime debug logs
+nanobot-cli serve --logs
+
+# Custom workspace or config
+nanobot-cli serve -w /path/to/workspace -c /path/to/config.json
+```
+
+Once running, interactive API docs are available at `http://<host>:<port>/docs`.
+
+### Endpoints
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/health` | Health check — returns status and version |
+| `POST` | `/chat` | Synchronous chat — send a message, get a response |
+| `POST` | `/chat/stream` | Streaming chat — returns Server-Sent Events (SSE) |
+| `GET` | `/sessions` | List all active sessions |
+| `DELETE` | `/sessions/{session_id}` | Clear a session's history |
+
+### Examples
+
+**Health check:**
+
+```bash
+curl http://127.0.0.1:8000/health
+# {"status":"ok","version":"0.1.0"}
+```
+
+**Synchronous chat:**
+
+```bash
+curl -X POST http://127.0.0.1:8000/chat \
+  -H "Content-Type: application/json" \
+  -d '{"message": "Hello", "session_id": "my-session"}'
+# {"response":"...","session_id":"my-session","usage":{}}
+```
+
+**Streaming chat (SSE):**
+
+```bash
+curl -N -X POST http://127.0.0.1:8000/chat/stream \
+  -H "Content-Type: application/json" \
+  -d '{"message": "Hello", "session_id": "my-session"}'
+# data: {"type": "delta", "content": "..."}
+# data: {"type": "stream_end"}
+# data: {"type": "done", "response": "...", "session_id": "...", "usage": {}}
+```
+
+**Python client:**
+
+```python
+import requests
+
+base = "http://127.0.0.1:8000"
+
+# Synchronous
+resp = requests.post(f"{base}/chat", json={"message": "Hello", "session_id": "s1"})
+print(resp.json()["response"])
+
+# Streaming
+resp = requests.post(f"{base}/chat/stream", json={"message": "Hello"}, stream=True)
+for line in resp.iter_lines():
+    if line:
+        print(line.decode())
+```
+
+### Chat Request Fields
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `message` | `string` | *(required)* | The user message |
+| `session_id` | `string` | auto-generated | Reuse to continue a conversation |
+| `channel` | `string` | `"api"` | Logical channel identifier |
+| `chat_id` | `string` | `"default"` | Chat identifier within the channel |
+
+### SSE Event Types
+
+| Type | Description |
+|------|-------------|
+| `delta` | Incremental text chunk from the LLM |
+| `progress` | Tool execution progress update |
+| `stream_end` | Current stream segment finished |
+| `done` | Final response with `response`, `session_id`, and `usage` |
+| `error` | Error message if processing failed |
+
+### Notes
+
+- Requests to the **same session** are serialized; different sessions run in parallel.
+- Max concurrency is configurable via the `NANOBOT_MAX_CONCURRENT_REQUESTS` environment variable (default: 3).
+- The server uses Uvicorn as the ASGI server.
+
 ## Configuration
 
 Configuration is stored at `~/.nanobot/config.json`. Key settings:
@@ -88,6 +193,7 @@ Environment variables with `NANOBOT_` prefix override config values (e.g., `NANO
 ```
 nanobot_cli/
   agent/         # Core agent loop, context builder, memory, tools
+  api/           # REST API server (FastAPI endpoints)
   bus/           # Internal message bus (async queue)
   cli/           # CLI interface (Typer + prompt_toolkit)
   command/       # Slash command routing (/stop, /new, /help, /status)
