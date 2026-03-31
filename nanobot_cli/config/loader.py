@@ -52,8 +52,13 @@ def load_config(config_path: Path | None = None) -> Config:
     if path.exists():
         try:
             with open(path, encoding="utf-8") as f:
-                data = json.load(f)
-            data = _migrate_config(data)
+                raw_data = json.load(f)
+            data = _migrate_config(raw_data)
+            # Persist migrated config if it changed
+            if data != raw_data:
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(data, f, indent=2, ensure_ascii=False)
+                logger.info("Saved migrated config to {}", path)
             return Config.model_validate(data)
         except (json.JSONDecodeError, ValueError, pydantic.ValidationError) as e:
             logger.warning(f"Failed to load config from {path}: {e}")
@@ -89,5 +94,13 @@ def _migrate_config(data: dict) -> dict:
 
     # Strip keys from legacy config that nanobot-cli doesn't use
     data.pop("gateway", None)
+
+    # Migrate workspace path from legacy ~/.nanobot/ to ~/.nanobot-cli/
+    agents = data.get("agents", {})
+    defaults = agents.get("defaults", {})
+    ws = defaults.get("workspace", "")
+    if ws and "/.nanobot/" in ws.replace("\\", "/") and "/.nanobot-cli/" not in ws.replace("\\", "/"):
+        defaults["workspace"] = ws.replace("/.nanobot/", "/.nanobot-cli/")
+        logger.info("Migrated workspace path: {} -> {}", ws, defaults["workspace"])
 
     return data

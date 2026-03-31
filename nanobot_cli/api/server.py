@@ -37,6 +37,7 @@ class ChatResponse(BaseModel):
 
 class SessionInfo(BaseModel):
     session_id: str
+    channel: str = "api"
     messages: int
     updated_at: str
 
@@ -195,10 +196,14 @@ def create_app(agent_loop, session_manager) -> FastAPI:
         for item in items:
             key = item.get("key", "")
             session = session_manager.get_or_create(key)
-            # Derive display session_id from key (strip "api:" prefix)
-            display_id = key.split(":", 1)[1] if ":" in key else key
+            # Split key into channel:session_id
+            if ":" in key:
+                channel, display_id = key.split(":", 1)
+            else:
+                channel, display_id = "api", key
             result.append(SessionInfo(
                 session_id=display_id,
+                channel=channel,
                 messages=len(session.messages),
                 updated_at=session.updated_at.isoformat(),
             ))

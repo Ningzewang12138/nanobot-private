@@ -316,6 +316,7 @@ class TestSessionsList:
         data = r.json()
         assert len(data) == 1
         assert data[0]["session_id"] == "sess1"
+        assert data[0]["channel"] == "api"
         assert data[0]["messages"] == 2
         # updated_at should be a valid ISO timestamp
         datetime.fromisoformat(data[0]["updated_at"])
@@ -328,6 +329,7 @@ class TestSessionsList:
         mock_session_manager.get_or_create("telegram:abc123")
         r = await client.get("/sessions")
         assert r.json()[0]["session_id"] == "abc123"
+        assert r.json()[0]["channel"] == "telegram"
 
     async def test_sessions_multiple(
         self,

@@ -216,8 +216,8 @@ async function apiSessions() {
   return r.json();
 }
 
-async function apiDeleteSession(id) {
-  const r = await fetch(`${API_BASE}/sessions/${id}`, { method: 'DELETE' });
+async function apiDeleteSession(id, channel = 'api') {
+  const r = await fetch(`${API_BASE}/sessions/${id}?channel=${channel}`, { method: 'DELETE' });
   return r.json();
 }
 
@@ -261,16 +261,19 @@ function renderSessions() {
     list.innerHTML = '<div style="padding:20px;text-align:center;color:var(--text-dim);font-size:12px">No sessions yet</div>';
     return;
   }
-  list.innerHTML = sessions.map(s => `
+  list.innerHTML = sessions.map(s => {
+    const ch = s.channel || 'api';
+    const label = ch !== 'api' ? `${escapeHtml(s.session_id)} <span class="meta">[${ch}]</span>` : escapeHtml(s.session_id);
+    return `
     <div class="session-item ${s.session_id === currentSessionId ? 'active' : ''}"
          onclick="switchSession('${s.session_id}')">
       <div>
-        <div>${escapeHtml(s.session_id)}</div>
+        <div>${label}</div>
         <div class="meta">${s.messages} messages</div>
       </div>
-      <button class="delete-btn" onclick="event.stopPropagation();deleteSession('${s.session_id}')" title="Delete">&times;</button>
-    </div>
-  `).join('');
+      <button class="delete-btn" onclick="event.stopPropagation();deleteSession('${s.session_id}','${ch}')" title="Delete">&times;</button>
+    </div>`;
+  }).join('');
 }
 
 function newSession() {
@@ -299,10 +302,10 @@ function switchSession(id) {
   closeSidebar();
 }
 
-async function deleteSession(id) {
+async function deleteSession(id, channel = 'api') {
   if (!confirm(`Delete session "${id}"?`)) return;
   try {
-    await apiDeleteSession(id);
+    await apiDeleteSession(id, channel);
     if (id === currentSessionId) newSession();
     else refreshSessions();
   } catch { /* ignore */ }
