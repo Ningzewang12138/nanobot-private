@@ -46,6 +46,12 @@ class InMemorySessionManager:
         self._sessions[session.key] = session
         self.save_calls.append(session)
 
+    def delete(self, key: str) -> bool:
+        if key in self._sessions:
+            del self._sessions[key]
+            return True
+        return False
+
 
 # ---------------------------------------------------------------------------
 # Fixtures

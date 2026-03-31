@@ -234,6 +234,19 @@ class SessionManager:
 
         self._cache[session.key] = session
 
+    def delete(self, key: str) -> bool:
+        """Delete a session from disk and cache.
+
+        Returns:
+            True if a file was removed, False if nothing existed.
+        """
+        self._cache.pop(key, None)
+        path = self._get_session_path(key)
+        if path.exists():
+            path.unlink()
+            return True
+        return False
+
     def invalidate(self, key: str) -> None:
         """Remove a session from the in-memory cache."""
         self._cache.pop(key, None)

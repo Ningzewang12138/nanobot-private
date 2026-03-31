@@ -367,22 +367,24 @@ class TestDeleteSession:
 
         r = await client.delete("/sessions/sess1")
         assert r.status_code == 200
-        assert r.json() == {"status": "cleared", "session_id": "sess1"}
-        assert len(session.messages) == 0
+        assert r.json() == {"status": "deleted", "session_id": "sess1"}
+        # Session should be removed from manager entirely
+        assert "api:sess1" not in mock_session_manager._sessions
 
     async def test_delete_session_not_found(self, client: httpx.AsyncClient):
         r = await client.delete("/sessions/nonexistent")
         assert r.status_code == 404
-        assert "not found" in r.json()["detail"].lower() or "empty" in r.json()["detail"].lower()
+        assert "not found" in r.json()["detail"].lower()
 
-    async def test_delete_session_already_empty(
+    async def test_delete_session_empty_still_deleted(
         self,
         client: httpx.AsyncClient,
         mock_session_manager: InMemorySessionManager,
     ):
-        mock_session_manager.get_or_create("api:empty-sess")  # no messages
+        mock_session_manager.get_or_create("api:empty-sess")  # no messages but exists
         r = await client.delete("/sessions/empty-sess")
-        assert r.status_code == 404
+        assert r.status_code == 200  # empty sessions can be deleted too
+        assert "api:empty-sess" not in mock_session_manager._sessions
 
     async def test_delete_session_custom_channel(
         self,
@@ -394,19 +396,24 @@ class TestDeleteSession:
 
         r = await client.delete("/sessions/s1", params={"channel": "telegram"})
         assert r.status_code == 200
-        assert len(session.messages) == 0
+        assert "telegram:s1" not in mock_session_manager._sessions
 
-    async def test_delete_session_calls_save(
+    async def test_delete_session_removed_from_list(
         self,
         client: httpx.AsyncClient,
         mock_session_manager: InMemorySessionManager,
     ):
-        session = mock_session_manager.get_or_create("api:s1")
-        session.add_message("user", "Hello")
+        s1 = mock_session_manager.get_or_create("api:s1")
+        s1.add_message("user", "Hello")
+        s2 = mock_session_manager.get_or_create("api:s2")
+        s2.add_message("user", "World")
 
         await client.delete("/sessions/s1")
-        assert len(mock_session_manager.save_calls) == 1
-        assert mock_session_manager.save_calls[0].key == "api:s1"
+
+        r = await client.get("/sessions")
+        ids = {s["session_id"] for s in r.json()}
+        assert "s1" not in ids
+        assert "s2" in ids
 
 
 # ===================================================================

@@ -203,12 +203,10 @@ def create_app(agent_loop, session_manager) -> FastAPI:
     @app.delete("/sessions/{session_id}")
     async def delete_session(session_id: str, channel: str = "api"):
         key = _session_key(session_id, channel)
-        session = session_manager.get_or_create(key)
-        if not session.messages:
-            raise HTTPException(status_code=404, detail="Session not found or already empty")
-        session.clear()
-        session_manager.save(session)
-        return {"status": "cleared", "session_id": session_id}
+        deleted = session_manager.delete(key)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Session not found")
+        return {"status": "deleted", "session_id": session_id}
 
     # ------------------------------------------------------------------
     # CORS (allow browser-based clients on any origin)
