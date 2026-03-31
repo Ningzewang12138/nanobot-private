@@ -275,7 +275,8 @@ class SessionManager:
                                 "updated_at": data.get("updated_at"),
                                 "path": str(path)
                             })
-            except Exception:
+            except Exception as exc:
+                logger.warning("Skipped corrupted session file {}: {}", path.name, exc)
                 continue
 
         return sorted(sessions, key=lambda x: x.get("updated_at", ""), reverse=True)

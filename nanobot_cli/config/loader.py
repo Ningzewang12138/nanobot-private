@@ -1,6 +1,7 @@
 """Configuration loading utilities."""
 
 import json
+import shutil
 from pathlib import Path
 
 import pydantic
@@ -36,6 +37,17 @@ def load_config(config_path: Path | None = None) -> Config:
         Loaded configuration object.
     """
     path = config_path or get_config_path()
+
+    # Migrate from legacy ~/.nanobot/ directory if new path doesn't exist
+    if not path.exists() and config_path is None:
+        legacy = Path.home() / ".nanobot" / "config.json"
+        if legacy.exists():
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(str(legacy), str(path))
+                logger.info("Migrated config from legacy path {}", legacy)
+            except Exception as exc:
+                logger.warning("Failed to migrate legacy config: {}", exc)
 
     if path.exists():
         try:

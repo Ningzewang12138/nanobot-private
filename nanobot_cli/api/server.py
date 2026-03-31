@@ -64,6 +64,14 @@ def create_app(agent_loop, session_manager) -> FastAPI:
         description="REST API for the nanobot-cli agent",
     )
 
+    # CORS — must be added before routes for consistent handling.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
     # Serialise concurrent requests so the agent loop is not re-entered.
     _lock = asyncio.Lock()
 
@@ -207,17 +215,6 @@ def create_app(agent_loop, session_manager) -> FastAPI:
         if not deleted:
             raise HTTPException(status_code=404, detail="Session not found")
         return {"status": "deleted", "session_id": session_id}
-
-    # ------------------------------------------------------------------
-    # CORS (allow browser-based clients on any origin)
-    # ------------------------------------------------------------------
-
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
 
     # ------------------------------------------------------------------
     # Static files — Web UI at /ui

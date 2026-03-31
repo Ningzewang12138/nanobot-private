@@ -434,16 +434,19 @@ async function sendMessage() {
           } else if (bubble && event.response) {
             bubble.innerHTML = marked.parse(event.response);
             bubble.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el));
+          } else if (!bubble) {
+            // No streamed content and no final response — show empty reply
+            bubble = addMessage('assistant', '*(empty response)*');
           }
           // Show usage
           const u = event.usage || {};
           const inp = u.input_tokens || u.prompt_tokens || 0;
           const out = u.output_tokens || u.completion_tokens || 0;
-          if (inp || out) {
+          if ((inp || out) && bubble && bubble.parentElement) {
             const info = document.createElement('div');
             info.className = 'usage-info';
             info.textContent = `tokens: ${inp} in / ${out} out`;
-            bubble?.parentElement?.appendChild(info);
+            bubble.parentElement.appendChild(info);
           }
         } else if (event.type === 'error') {
           hideThinking();

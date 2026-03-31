@@ -69,6 +69,7 @@ include = [
     "nanobot_cli/templates/**/*.md",
     "nanobot_cli/skills/**/*.md",
     "nanobot_cli/skills/**/*.sh",
+    "nanobot_cli/static/**/*",
 ]
 
 [tool.hatch.build.targets.wheel]
