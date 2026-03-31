@@ -22,7 +22,7 @@ def get_config_path() -> Path:
     """Get the configuration file path."""
     if _current_config_path:
         return _current_config_path
-    return Path.home() / ".nanobot" / "config.json"
+    return Path.home() / ".nanobot-cli" / "config.json"
 
 
 def load_config(config_path: Path | None = None) -> Config:
@@ -75,7 +75,7 @@ def _migrate_config(data: dict) -> dict:
     if "restrictToWorkspace" in exec_cfg and "restrictToWorkspace" not in tools:
         tools["restrictToWorkspace"] = exec_cfg.pop("restrictToWorkspace")
 
-    # Strip keys from the full nanobot config that nanobot-cli doesn't use
+    # Strip keys from legacy config that nanobot-cli doesn't use
     data.pop("gateway", None)
 
     return data

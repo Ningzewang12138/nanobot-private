@@ -1,4 +1,4 @@
-"""Utility functions for nanobot."""
+"""Utility functions for nanobot-cli."""
 
 from nanobot_cli.utils.helpers import ensure_dir
 

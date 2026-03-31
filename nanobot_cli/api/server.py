@@ -1,4 +1,4 @@
-"""FastAPI server exposing the nanobot agent via REST API."""
+"""FastAPI server exposing the nanobot-cli agent via REST API."""
 
 from __future__ import annotations
 
@@ -58,7 +58,7 @@ def create_app(agent_loop, session_manager) -> FastAPI:
     app = FastAPI(
         title="nanobot-cli API",
         version=__version__,
-        description="REST API for the nanobot agent",
+        description="REST API for the nanobot-cli agent",
     )
 
     # Serialise concurrent requests so the agent loop is not re-entered.

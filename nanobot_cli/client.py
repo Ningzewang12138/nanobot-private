@@ -164,7 +164,7 @@ class ClientStreamRenderer:
     def _ensure_live(self):
         if self._live is None:
             console.print()
-            console.print(f"[cyan]{LOGO} nanobot[/cyan]")
+            console.print(f"[cyan]{LOGO} nanobot-cli[/cyan]")
             self._live = Live(
                 self._renderable(),
                 console=console,
@@ -434,7 +434,7 @@ def main():
 def _send_stream(api: NanobotApiClient, message: str, state: dict):
     """Send message via streaming endpoint and render with Live."""
     renderer = ClientStreamRenderer(render_markdown=state.get("markdown", True))
-    with console.status("[dim]nanobot is thinking...[/dim]", spinner="dots"):
+    with console.status("[dim]nanobot-cli is thinking...[/dim]", spinner="dots"):
         # Get the first event to stop spinner
         events = api.chat_stream(message, state["session_id"])
         first_event = next(events, None)
@@ -459,7 +459,7 @@ def _send_stream(api: NanobotApiClient, message: str, state: dict):
 
 def _send_sync(api: NanobotApiClient, message: str, state: dict):
     """Send message via sync endpoint."""
-    with console.status("[dim]nanobot is thinking...[/dim]", spinner="dots"):
+    with console.status("[dim]nanobot-cli is thinking...[/dim]", spinner="dots"):
         data = api.chat(message, state["session_id"])
 
     content = data.get("response", "")
@@ -468,7 +468,7 @@ def _send_sync(api: NanobotApiClient, message: str, state: dict):
         return
 
     console.print()
-    console.print(f"[cyan]{LOGO} nanobot[/cyan]")
+    console.print(f"[cyan]{LOGO} nanobot-cli[/cyan]")
     if state.get("markdown", True):
         console.print(Markdown(content))
     else:

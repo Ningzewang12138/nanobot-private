@@ -1,6 +1,6 @@
-# nanobot Skills
+# nanobot-cli Skills
 
-This directory contains built-in skills that extend nanobot's capabilities.
+This directory contains built-in skills that extend nanobot-cli's capabilities.
 
 ## Skill Format
 

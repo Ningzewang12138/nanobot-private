@@ -151,7 +151,7 @@ for line in resp.iter_lines():
 ### Notes
 
 - Requests to the **same session** are serialized; different sessions run in parallel.
-- Max concurrency is configurable via the `NANOBOT_MAX_CONCURRENT_REQUESTS` environment variable (default: 3).
+- Max concurrency is configurable via the `NANOBOT_CLI_MAX_CONCURRENT_REQUESTS` environment variable (default: 3).
 - The server uses Uvicorn as the ASGI server.
 
 ## Terminal Chat Client
@@ -205,7 +205,7 @@ nanobot-client --no-markdown
 
 ## Configuration
 
-Configuration is stored at `~/.nanobot/config.json`. Key settings:
+Configuration is stored at `~/.nanobot-cli/config.json`. Key settings:
 
 ```json
 {
@@ -236,7 +236,7 @@ Configuration is stored at `~/.nanobot/config.json`. Key settings:
 }
 ```
 
-Environment variables with `NANOBOT_` prefix override config values (e.g., `NANOBOT_PROVIDERS__ANTHROPIC__API_KEY`).
+Environment variables with `NANOBOT_CLI_` prefix override config values (e.g., `NANOBOT_CLI_PROVIDERS__ANTHROPIC__API_KEY`).
 
 ## Architecture
 
@@ -291,7 +291,7 @@ Skills are markdown files (`SKILL.md`) that teach the agent how to use tools for
 - **summarize** - Content summarization
 - **skill-creator** - Create new custom skills
 
-Custom skills can be added to `~/.nanobot/workspace/skills/`.
+Custom skills can be added to `~/.nanobot-cli/workspace/skills/`.
 
 ## Requirements
 

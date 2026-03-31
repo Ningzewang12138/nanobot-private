@@ -1,4 +1,4 @@
-"""Configuration module for nanobot."""
+"""Configuration module for nanobot-cli."""
 
 from nanobot_cli.config.loader import get_config_path, load_config
 from nanobot_cli.config.paths import (
