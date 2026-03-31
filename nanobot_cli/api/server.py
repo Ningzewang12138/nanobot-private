@@ -5,10 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from loguru import logger
 from pydantic import BaseModel, Field
 
@@ -206,5 +209,24 @@ def create_app(agent_loop, session_manager) -> FastAPI:
         session.clear()
         session_manager.save(session)
         return {"status": "cleared", "session_id": session_id}
+
+    # ------------------------------------------------------------------
+    # CORS (allow browser-based clients on any origin)
+    # ------------------------------------------------------------------
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    # ------------------------------------------------------------------
+    # Static files — Web UI at /ui
+    # ------------------------------------------------------------------
+
+    _static_dir = Path(__file__).resolve().parent.parent / "static"
+    if _static_dir.is_dir():
+        app.mount("/ui", StaticFiles(directory=str(_static_dir), html=True), name="ui")
 
     return app

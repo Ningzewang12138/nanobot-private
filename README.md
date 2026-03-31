@@ -9,6 +9,7 @@ nanobot-cli is a stripped-down, CLI-focused fork of [nanobot](https://github.com
 - **Interactive CLI agent** with streaming output, markdown rendering, and command history
 - **REST API server** with sync/streaming endpoints, session management, and Swagger docs
 - **Terminal chat client** for the REST API — streaming, session management, Markdown rendering
+- **Web UI** — browser-based chat interface with dark theme, SSE streaming, and session management
 - **25+ LLM providers** including Anthropic, OpenAI, DeepSeek, Ollama, Gemini, Groq, and more
 - **Tool system** - file operations, shell execution, web search/fetch, MCP servers, cron scheduling
 - **Memory & context** - long-term memory consolidation, session history, skill-based knowledge injection
@@ -70,7 +71,9 @@ nanobot-cli serve --logs
 nanobot-cli serve -w /path/to/workspace -c /path/to/config.json
 ```
 
-Once running, interactive API docs are available at `http://<host>:<port>/docs`.
+Once running:
+- **Web UI** at `http://<host>:<port>/ui`
+- **API docs** at `http://<host>:<port>/docs`
 
 ### Endpoints
 
@@ -203,6 +206,31 @@ nanobot-client --no-markdown
 - **Windows compatible** — UTF-8 encoding, TTY/pipe auto-detection
 - **Graceful error handling** — connection loss, HTTP errors, keyboard interrupt
 
+## Web UI
+
+A browser-based chat interface served directly by the REST API server. No build step or Node.js required.
+
+### Accessing the Web UI
+
+Start the server and open the URL in your browser:
+
+```bash
+nanobot-cli serve --port 8000
+# Open http://127.0.0.1:8000/ui in your browser
+```
+
+### Features
+
+- **Dark theme** — clean, ChatGPT-style chat interface
+- **Real-time streaming** — SSE-based token-by-token rendering
+- **Markdown & code highlighting** — rendered via marked.js + highlight.js
+- **Session sidebar** — create, switch, and delete sessions
+- **Connection status** — health check indicator with auto-polling
+- **Thinking indicator** — animated dots while the agent processes
+- **Token usage** — displays input/output token counts per response
+- **Responsive** — works on desktop and mobile
+- **Progress updates** — shows tool execution progress inline
+
 ## Configuration
 
 Configuration is stored at `~/.nanobot-cli/config.json`. Key settings:
@@ -253,6 +281,7 @@ nanobot_cli/
   providers/     # LLM provider implementations (Anthropic, OpenAI-compat, Azure)
   security/      # URL validation utilities
   session/       # Conversation history (JSONL persistence)
+  static/        # Web UI (single-file HTML chat client)
   skills/        # Built-in skills (memory, cron, github, weather, etc.)
   templates/     # Default workspace templates
   utils/         # Helpers (token estimation, text processing)

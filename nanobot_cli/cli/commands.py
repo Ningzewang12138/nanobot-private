@@ -708,7 +708,8 @@ def serve(
 
     console.print(f"{__logo__} nanobot-cli API server v{__version__}")
     console.print(f"  Listening on [cyan]http://{host}:{port}[/cyan]")
-    console.print(f"  Docs at [cyan]http://{host}:{port}/docs[/cyan]")
+    console.print(f"  Web UI at  [cyan]http://{host}:{port}/ui[/cyan]")
+    console.print(f"  API docs at [cyan]http://{host}:{port}/docs[/cyan]")
 
     import uvicorn
     uvicorn.run(app, host=host, port=port, log_level="info")

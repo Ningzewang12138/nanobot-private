@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>nanobot-cli</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.1/marked.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+:root{
+  --bg:#1a1b26;--bg-secondary:#24283b;--bg-tertiary:#2f3549;
+  --text:#c0caf5;--text-dim:#565f89;--text-bright:#e0e0e0;
+  --accent:#7aa2f7;--accent-hover:#89b4fa;
+  --user-bg:#3b4261;--assistant-bg:#1e2030;
+  --border:#3b4261;--error:#f7768e;--success:#9ece6a;--warning:#e0af68;
+  --radius:10px;--sidebar-w:280px;
+}
+html,body{height:100%;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:var(--bg);color:var(--text)}
+a{color:var(--accent)}
+
+/* Layout */
+.app{display:flex;height:100vh}
+.sidebar{width:var(--sidebar-w);background:var(--bg-secondary);border-right:1px solid var(--border);display:flex;flex-direction:column;flex-shrink:0;transition:transform .2s}
+.chat-area{flex:1;display:flex;flex-direction:column;min-width:0}
+
+/* Sidebar */
+.sidebar-header{padding:16px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:10px}
+.sidebar-header h2{font-size:16px;font-weight:600;color:var(--accent)}
+.sidebar-header .logo{font-size:22px}
+.sidebar-actions{padding:10px;display:flex;gap:6px}
+.sidebar-actions button{flex:1}
+.session-list{flex:1;overflow-y:auto;padding:6px}
+.session-item{padding:10px 12px;border-radius:var(--radius);cursor:pointer;margin-bottom:2px;display:flex;justify-content:space-between;align-items:center;font-size:13px;color:var(--text-dim);transition:background .15s}
+.session-item:hover{background:var(--bg-tertiary)}
+.session-item.active{background:var(--bg-tertiary);color:var(--text)}
+.session-item .meta{font-size:11px;color:var(--text-dim)}
+.session-item .delete-btn{opacity:0;background:none;border:none;color:var(--error);cursor:pointer;font-size:14px;padding:2px 6px;border-radius:4px}
+.session-item:hover .delete-btn{opacity:1}
+.sidebar-footer{padding:12px;border-top:1px solid var(--border);font-size:11px;color:var(--text-dim);text-align:center}
+.status-dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px}
+.status-dot.ok{background:var(--success)}
+.status-dot.err{background:var(--error)}
+
+/* Chat */
+.chat-header{padding:12px 20px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;background:var(--bg-secondary)}
+.chat-header .session-name{font-size:14px;font-weight:500}
+.chat-header .toggle-sidebar{background:none;border:none;color:var(--text-dim);cursor:pointer;font-size:18px;display:none}
+.messages{flex:1;overflow-y:auto;padding:20px;display:flex;flex-direction:column;gap:16px}
+.message{max-width:85%;animation:fadeIn .2s ease}
+.message.user{align-self:flex-end}
+.message.assistant{align-self:flex-start}
+.message-content{padding:12px 16px;border-radius:var(--radius);line-height:1.6;font-size:14px;word-break:break-word}
+.message.user .message-content{background:var(--user-bg);border-bottom-right-radius:4px}
+.message.assistant .message-content{background:var(--assistant-bg);border:1px solid var(--border);border-bottom-left-radius:4px}
+.message-label{font-size:11px;color:var(--text-dim);margin-bottom:4px;padding:0 4px}
+.message.user .message-label{text-align:right}
+.message-content p{margin:8px 0}
+.message-content p:first-child{margin-top:0}
+.message-content p:last-child{margin-bottom:0}
+.message-content pre{background:#0d1117;border-radius:6px;padding:12px;overflow-x:auto;margin:8px 0;font-size:13px}
+.message-content code{font-family:'Cascadia Code','Fira Code',Consolas,monospace;font-size:13px}
+.message-content code:not(pre code){background:var(--bg-tertiary);padding:2px 6px;border-radius:4px;font-size:12px}
+.message-content ul,.message-content ol{padding-left:20px;margin:8px 0}
+.message-content li{margin:4px 0}
+.message-content blockquote{border-left:3px solid var(--accent);padding-left:12px;color:var(--text-dim);margin:8px 0}
+.message-content table{border-collapse:collapse;margin:8px 0;width:100%}
+.message-content th,.message-content td{border:1px solid var(--border);padding:6px 10px;font-size:13px}
+.message-content th{background:var(--bg-tertiary)}
+.progress-line{font-size:12px;color:var(--text-dim);padding:4px 16px;font-style:italic}
+.usage-info{font-size:11px;color:var(--text-dim);padding:2px 4px;margin-top:4px}
+
+/* Thinking indicator */
+.thinking{align-self:flex-start;padding:12px 16px}
+.thinking .dots{display:inline-flex;gap:4px}
+.thinking .dots span{width:8px;height:8px;background:var(--accent);border-radius:50%;animation:bounce .6s infinite alternate}
+.thinking .dots span:nth-child(2){animation-delay:.2s}
+.thinking .dots span:nth-child(3){animation-delay:.4s}
+.thinking-label{font-size:12px;color:var(--text-dim);margin-bottom:6px}
+
+/* Input */
+.input-area{padding:16px 20px;border-top:1px solid var(--border);background:var(--bg-secondary)}
+.input-row{display:flex;gap:10px;align-items:flex-end}
+.input-row textarea{flex:1;background:var(--bg-tertiary);border:1px solid var(--border);border-radius:var(--radius);padding:10px 14px;color:var(--text);font-size:14px;font-family:inherit;resize:none;min-height:44px;max-height:160px;line-height:1.5;outline:none;transition:border-color .15s}
+.input-row textarea:focus{border-color:var(--accent)}
+.input-row textarea::placeholder{color:var(--text-dim)}
+.send-btn{background:var(--accent);color:#fff;border:none;border-radius:var(--radius);padding:10px 20px;cursor:pointer;font-size:14px;font-weight:500;white-space:nowrap;transition:background .15s}
+.send-btn:hover{background:var(--accent-hover)}
+.send-btn:disabled{opacity:.5;cursor:not-allowed}
+
+/* Buttons */
+button{background:var(--bg-tertiary);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:7px 12px;cursor:pointer;font-size:12px;transition:background .15s}
+button:hover{background:var(--border)}
+
+/* Welcome */
+.welcome{flex:1;display:flex;align-items:center;justify-content:center;text-align:center;color:var(--text-dim);padding:40px}
+.welcome .logo-big{font-size:64px;margin-bottom:16px}
+.welcome h1{font-size:24px;color:var(--text);margin-bottom:8px}
+.welcome p{font-size:14px;max-width:400px;line-height:1.6}
+
+/* Scrollbar */
+::-webkit-scrollbar{width:6px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--border);border-radius:3px}
+
+/* Animations */
+@keyframes fadeIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+@keyframes bounce{to{transform:translateY(-6px);opacity:.4}}
+
+/* Mobile */
+@media(max-width:768px){
+  .sidebar{position:fixed;left:0;top:0;bottom:0;z-index:10;transform:translateX(-100%)}
+  .sidebar.open{transform:translateX(0)}
+  .chat-header .toggle-sidebar{display:block}
+  .message{max-width:95%}
+  :root{--sidebar-w:260px}
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- Sidebar -->
+  <div class="sidebar" id="sidebar">
+    <div class="sidebar-header">
+      <span class="logo">&#x1f408;</span>
+      <h2>nanobot-cli</h2>
+    </div>
+    <div class="sidebar-actions">
+      <button onclick="newSession()">+ New Chat</button>
+      <button onclick="refreshSessions()">Refresh</button>
+    </div>
+    <div class="session-list" id="sessionList"></div>
+    <div class="sidebar-footer">
+      <span class="status-dot" id="statusDot"></span>
+      <span id="statusText">Connecting...</span>
+    </div>
+  </div>
+
+  <!-- Chat Area -->
+  <div class="chat-area">
+    <div class="chat-header">
+      <button class="toggle-sidebar" onclick="toggleSidebar()">&#9776;</button>
+      <span class="session-name" id="sessionName">New Chat</span>
+      <span style="font-size:12px;color:var(--text-dim)" id="headerInfo"></span>
+    </div>
+    <div class="messages" id="messages">
+      <div class="welcome">
+        <div>
+          <div class="logo-big">&#x1f408;</div>
+          <h1>nanobot-cli</h1>
+          <p>Type a message below to start chatting with the AI agent. Your conversation will be streamed in real-time.</p>
+        </div>
+      </div>
+    </div>
+    <div class="input-area">
+      <div class="input-row">
+        <textarea id="input" placeholder="Type a message... (Enter to send, Shift+Enter for newline)" rows="1"></textarea>
+        <button class="send-btn" id="sendBtn" onclick="sendMessage()">Send</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+const API_BASE = window.location.origin;
+let currentSessionId = generateId();
+let isStreaming = false;
+let sessions = [];
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+function generateId() {
+  return crypto.randomUUID().slice(0, 12);
+}
+
+function $(id) { return document.getElementById(id); }
+
+function scrollToBottom() {
+  const m = $('messages');
+  m.scrollTop = m.scrollHeight;
+}
+
+function escapeHtml(text) {
+  const d = document.createElement('div');
+  d.textContent = text;
+  return d.innerHTML;
+}
+
+// Configure marked
+marked.setOptions({
+  highlight: function(code, lang) {
+    if (lang && hljs.getLanguage(lang)) {
+      return hljs.highlight(code, { language: lang }).value;
+    }
+    return hljs.highlightAuto(code).value;
+  },
+  breaks: true,
+  gfm: true
+});
+
+// ---------------------------------------------------------------------------
+// API
+// ---------------------------------------------------------------------------
+async function apiHealth() {
+  const r = await fetch(`${API_BASE}/health`);
+  return r.json();
+}
+
+async function apiSessions() {
+  const r = await fetch(`${API_BASE}/sessions`);
+  return r.json();
+}
+
+async function apiDeleteSession(id) {
+  const r = await fetch(`${API_BASE}/sessions/${id}`, { method: 'DELETE' });
+  return r.json();
+}
+
+async function apiChatStream(message, sessionId) {
+  return fetch(`${API_BASE}/chat/stream`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message, session_id: sessionId })
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Health Check
+// ---------------------------------------------------------------------------
+async function checkHealth() {
+  try {
+    const h = await apiHealth();
+    $('statusDot').className = 'status-dot ok';
+    $('statusText').textContent = `Connected (v${h.version})`;
+    $('headerInfo').textContent = `v${h.version}`;
+  } catch {
+    $('statusDot').className = 'status-dot err';
+    $('statusText').textContent = 'Disconnected';
+    $('headerInfo').textContent = '';
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Sessions
+// ---------------------------------------------------------------------------
+async function refreshSessions() {
+  try {
+    sessions = await apiSessions();
+    renderSessions();
+  } catch { /* ignore */ }
+}
+
+function renderSessions() {
+  const list = $('sessionList');
+  if (!sessions.length) {
+    list.innerHTML = '<div style="padding:20px;text-align:center;color:var(--text-dim);font-size:12px">No sessions yet</div>';
+    return;
+  }
+  list.innerHTML = sessions.map(s => `
+    <div class="session-item ${s.session_id === currentSessionId ? 'active' : ''}"
+         onclick="switchSession('${s.session_id}')">
+      <div>
+        <div>${escapeHtml(s.session_id)}</div>
+        <div class="meta">${s.messages} messages</div>
+      </div>
+      <button class="delete-btn" onclick="event.stopPropagation();deleteSession('${s.session_id}')" title="Delete">&times;</button>
+    </div>
+  `).join('');
+}
+
+function newSession() {
+  currentSessionId = generateId();
+  $('sessionName').textContent = currentSessionId;
+  $('messages').innerHTML = `
+    <div class="welcome">
+      <div>
+        <div class="logo-big">&#x1f408;</div>
+        <h1>nanobot-cli</h1>
+        <p>Type a message below to start chatting with the AI agent.</p>
+      </div>
+    </div>`;
+  refreshSessions();
+  closeSidebar();
+}
+
+function switchSession(id) {
+  currentSessionId = id;
+  $('sessionName').textContent = id;
+  $('messages').innerHTML = `
+    <div style="padding:40px;text-align:center;color:var(--text-dim)">
+      Session <strong>${escapeHtml(id)}</strong> loaded. Send a message to continue.
+    </div>`;
+  renderSessions();
+  closeSidebar();
+}
+
+async function deleteSession(id) {
+  if (!confirm(`Delete session "${id}"?`)) return;
+  try {
+    await apiDeleteSession(id);
+    if (id === currentSessionId) newSession();
+    else refreshSessions();
+  } catch { /* ignore */ }
+}
+
+// ---------------------------------------------------------------------------
+// Chat
+// ---------------------------------------------------------------------------
+function addMessage(role, content, extra) {
+  // Remove welcome screen
+  const welcome = $('messages').querySelector('.welcome');
+  if (welcome) welcome.remove();
+
+  const msg = document.createElement('div');
+  msg.className = `message ${role}`;
+
+  const label = document.createElement('div');
+  label.className = 'message-label';
+  label.textContent = role === 'user' ? 'You' : 'nanobot-cli';
+  msg.appendChild(label);
+
+  const bubble = document.createElement('div');
+  bubble.className = 'message-content';
+  if (role === 'user') {
+    bubble.innerHTML = `<p>${escapeHtml(content)}</p>`;
+  } else {
+    bubble.innerHTML = marked.parse(content || '');
+  }
+  msg.appendChild(bubble);
+
+  if (extra) {
+    const info = document.createElement('div');
+    info.className = 'usage-info';
+    info.textContent = extra;
+    msg.appendChild(info);
+  }
+
+  $('messages').appendChild(msg);
+  scrollToBottom();
+  return bubble;
+}
+
+function showThinking() {
+  const el = document.createElement('div');
+  el.className = 'thinking';
+  el.id = 'thinking';
+  el.innerHTML = `<div class="thinking-label">nanobot-cli is thinking...</div><div class="dots"><span></span><span></span><span></span></div>`;
+  $('messages').appendChild(el);
+  scrollToBottom();
+}
+
+function hideThinking() {
+  const el = $('thinking');
+  if (el) el.remove();
+}
+
+function addProgress(text) {
+  const el = document.createElement('div');
+  el.className = 'progress-line';
+  el.textContent = `\u21b3 ${text}`;
+  $('messages').appendChild(el);
+  scrollToBottom();
+}
+
+async function sendMessage() {
+  const input = $('input');
+  const text = input.value.trim();
+  if (!text || isStreaming) return;
+
+  isStreaming = true;
+  $('sendBtn').disabled = true;
+  input.value = '';
+  input.style.height = 'auto';
+
+  addMessage('user', text);
+  showThinking();
+
+  let buffer = '';
+  let bubble = null;
+
+  try {
+    const response = await apiChatStream(text, currentSessionId);
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let partial = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+
+      partial += decoder.decode(value, { stream: true });
+      const lines = partial.split('\n');
+      partial = lines.pop(); // keep incomplete line
+
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data: ')) continue;
+
+        let event;
+        try { event = JSON.parse(trimmed.slice(6)); } catch { continue; }
+
+        if (event.type === 'delta') {
+          if (!bubble) {
+            hideThinking();
+            bubble = addMessage('assistant', '');
+          }
+          buffer += event.content;
+          bubble.innerHTML = marked.parse(buffer);
+          // Highlight code blocks
+          bubble.querySelectorAll('pre code').forEach(el => {
+            if (!el.dataset.highlighted) {
+              hljs.highlightElement(el);
+              el.dataset.highlighted = 'true';
+            }
+          });
+          scrollToBottom();
+        } else if (event.type === 'progress') {
+          addProgress(event.content);
+        } else if (event.type === 'stream_end') {
+          // Segment ended, more may follow
+        } else if (event.type === 'done') {
+          hideThinking();
+          if (!bubble && event.response) {
+            bubble = addMessage('assistant', event.response);
+          } else if (bubble && event.response) {
+            bubble.innerHTML = marked.parse(event.response);
+            bubble.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el));
+          }
+          // Show usage
+          const u = event.usage || {};
+          const inp = u.input_tokens || u.prompt_tokens || 0;
+          const out = u.output_tokens || u.completion_tokens || 0;
+          if (inp || out) {
+            const info = document.createElement('div');
+            info.className = 'usage-info';
+            info.textContent = `tokens: ${inp} in / ${out} out`;
+            bubble?.parentElement?.appendChild(info);
+          }
+        } else if (event.type === 'error') {
+          hideThinking();
+          addMessage('assistant', `**Error:** ${event.error}`);
+        }
+      }
+    }
+  } catch (err) {
+    hideThinking();
+    addMessage('assistant', `**Connection error:** ${err.message}`);
+  }
+
+  isStreaming = false;
+  $('sendBtn').disabled = false;
+  input.focus();
+  refreshSessions();
+}
+
+// ---------------------------------------------------------------------------
+// Input handling
+// ---------------------------------------------------------------------------
+const input = $('input');
+input.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    sendMessage();
+  }
+});
+input.addEventListener('input', () => {
+  input.style.height = 'auto';
+  input.style.height = Math.min(input.scrollHeight, 160) + 'px';
+});
+
+// ---------------------------------------------------------------------------
+// Sidebar toggle (mobile)
+// ---------------------------------------------------------------------------
+function toggleSidebar() {
+  $('sidebar').classList.toggle('open');
+}
+function closeSidebar() {
+  $('sidebar').classList.remove('open');
+}
+
+// ---------------------------------------------------------------------------
+// Init
+// ---------------------------------------------------------------------------
+$('sessionName').textContent = currentSessionId;
+checkHealth();
+refreshSessions();
+setInterval(checkHealth, 30000);
+setInterval(refreshSessions, 15000);
+</script>
+</body>
+</html>
