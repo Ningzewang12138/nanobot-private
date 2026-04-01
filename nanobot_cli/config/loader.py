@@ -92,8 +92,9 @@ def _migrate_config(data: dict) -> dict:
     if "restrictToWorkspace" in exec_cfg and "restrictToWorkspace" not in tools:
         tools["restrictToWorkspace"] = exec_cfg.pop("restrictToWorkspace")
 
-    # Strip keys from legacy config that nanobot-cli doesn't use
+    # Strip keys that are internal/runtime-only and should not persist to disk
     data.pop("gateway", None)
+    data.pop("channels", None)
 
     # Migrate workspace path from legacy ~/.nanobot/ to ~/.nanobot-cli/
     agents = data.get("agents", {})

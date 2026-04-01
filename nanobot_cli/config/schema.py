@@ -135,7 +135,7 @@ class Config(BaseSettings):
     """Root configuration for nanobot-cli."""
 
     agents: AgentsConfig = Field(default_factory=AgentsConfig)
-    channels: ChannelsConfig = Field(default_factory=ChannelsConfig)
+    channels: ChannelsConfig = Field(default_factory=ChannelsConfig, exclude=True)
     providers: ProvidersConfig = Field(default_factory=ProvidersConfig)
     tools: ToolsConfig = Field(default_factory=ToolsConfig)
 
