@@ -80,6 +80,15 @@ def save_config(config: Config, config_path: Path | None = None) -> None:
 
     data = config.model_dump(mode="json", by_alias=True)
 
+    # Strip unconfigured providers so the file stays clean.
+    # A provider is considered unconfigured if it has no apiKey, no custom
+    # apiBase, and no extraHeaders set.
+    if "providers" in data:
+        data["providers"] = {
+            k: v for k, v in data["providers"].items()
+            if v.get("apiKey") or v.get("apiBase") or v.get("extraHeaders")
+        }
+
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
 
