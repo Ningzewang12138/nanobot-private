@@ -1,5 +1,6 @@
 """Configuration loading utilities."""
 
+import copy
 import json
 import shutil
 from pathlib import Path
@@ -53,7 +54,7 @@ def load_config(config_path: Path | None = None) -> Config:
         try:
             with open(path, encoding="utf-8") as f:
                 raw_data = json.load(f)
-            data = _migrate_config(raw_data)
+            data = _migrate_config(copy.deepcopy(raw_data))
             # Persist migrated config if it changed
             if data != raw_data:
                 with open(path, "w", encoding="utf-8") as f:
@@ -84,10 +85,14 @@ def save_config(config: Config, config_path: Path | None = None) -> None:
     # A provider is considered unconfigured if it has no apiKey, no custom
     # apiBase, and no extraHeaders set.
     if "providers" in data:
-        data["providers"] = {
+        configured = {
             k: v for k, v in data["providers"].items()
             if v.get("apiKey") or v.get("apiBase") or v.get("extraHeaders")
         }
+        if configured:
+            data["providers"] = configured
+        else:
+            del data["providers"]
 
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
@@ -104,6 +109,18 @@ def _migrate_config(data: dict) -> dict:
     # Strip keys that are internal/runtime-only and should not persist to disk
     data.pop("gateway", None)
     data.pop("channels", None)
+
+    # Remove unconfigured provider entries (empty apiKey, no apiBase, no extraHeaders)
+    # so the file only shows providers the user has actually set up.
+    if "providers" in data:
+        configured = {
+            k: v for k, v in data["providers"].items()
+            if v.get("apiKey") or v.get("apiBase") or v.get("extraHeaders")
+        }
+        if configured:
+            data["providers"] = configured
+        else:
+            del data["providers"]
 
     # Migrate workspace path from legacy ~/.nanobot/ to ~/.nanobot-cli/
     agents = data.get("agents", {})
