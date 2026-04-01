@@ -168,6 +168,7 @@ button:hover{background:var(--border)}
 // ---------------------------------------------------------------------------
 const API_BASE = window.location.origin;
 let currentSessionId = generateId();
+let currentChannel = 'api';
 let isStreaming = false;
 let sessions = [];
 
@@ -175,7 +176,9 @@ let sessions = [];
 // Helpers
 // ---------------------------------------------------------------------------
 function generateId() {
-  return crypto.randomUUID().slice(0, 12);
+  const d = new Date();
+  const pad = n => String(n).padStart(2, '0');
+  return `chat-${pad(d.getMonth()+1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
 }
 
 function $(id) { return document.getElementById(id); }
@@ -217,7 +220,13 @@ async function apiSessions() {
 }
 
 async function apiDeleteSession(id, channel = 'api') {
-  const r = await fetch(`${API_BASE}/sessions/${id}?channel=${channel}`, { method: 'DELETE' });
+  const r = await fetch(`${API_BASE}/sessions/${encodeURIComponent(id)}?channel=${encodeURIComponent(channel)}`, { method: 'DELETE' });
+  return r.json();
+}
+
+async function apiGetSessionMessages(id, channel = 'api') {
+  const r = await fetch(`${API_BASE}/sessions/${encodeURIComponent(id)}/messages?channel=${encodeURIComponent(channel)}`);
+  if (!r.ok) return [];
   return r.json();
 }
 
@@ -263,22 +272,33 @@ function renderSessions() {
   }
   list.innerHTML = sessions.map(s => {
     const ch = s.channel || 'api';
+    const isActive = s.session_id === currentSessionId && ch === currentChannel;
     const label = ch !== 'api' ? `${escapeHtml(s.session_id)} <span class="meta">[${ch}]</span>` : escapeHtml(s.session_id);
     return `
-    <div class="session-item ${s.session_id === currentSessionId ? 'active' : ''}"
-         onclick="switchSession('${s.session_id}')">
+    <div class="session-item ${isActive ? 'active' : ''}"
+         onclick="switchSession('${escapeHtml(s.session_id)}', '${ch}')">
       <div>
         <div>${label}</div>
         <div class="meta">${s.messages} messages</div>
       </div>
-      <button class="delete-btn" onclick="event.stopPropagation();deleteSession('${s.session_id}','${ch}')" title="Delete">&times;</button>
+      <button class="delete-btn" onclick="event.stopPropagation();deleteSession('${escapeHtml(s.session_id)}','${ch}')" title="Delete">&times;</button>
     </div>`;
   }).join('');
 }
 
 function newSession() {
-  currentSessionId = generateId();
-  $('sessionName').textContent = currentSessionId;
+  const existing = new Set(sessions.map(s => s.session_id));
+  const defaultName = generateId();
+  let name = prompt('Session name:', defaultName);
+  if (name === null) return; // cancelled
+  name = name.trim().replace(/[^a-zA-Z0-9_-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '') || defaultName;
+  if (existing.has(name)) {
+    alert(`Session "${name}" already exists. Please choose a different name.`);
+    return;
+  }
+  currentSessionId = name;
+  currentChannel = 'api';
+  $('sessionName').textContent = name;
   $('messages').innerHTML = `
     <div class="welcome">
       <div>
@@ -291,13 +311,28 @@ function newSession() {
   closeSidebar();
 }
 
-function switchSession(id) {
+async function switchSession(id, channel = 'api') {
   currentSessionId = id;
+  currentChannel = channel;
   $('sessionName').textContent = id;
-  $('messages').innerHTML = `
-    <div style="padding:40px;text-align:center;color:var(--text-dim)">
-      Session <strong>${escapeHtml(id)}</strong> loaded. Send a message to continue.
-    </div>`;
+
+  const messagesEl = $('messages');
+  messagesEl.innerHTML = '<div style="padding:40px;text-align:center;color:var(--text-dim)">Loading history...</div>';
+
+  try {
+    const history = await apiGetSessionMessages(id, channel);
+    messagesEl.innerHTML = '';
+    if (history.length === 0) {
+      messagesEl.innerHTML = `<div style="padding:40px;text-align:center;color:var(--text-dim)">Session <strong>${escapeHtml(id)}</strong> — no messages yet. Send a message to start.</div>`;
+    } else {
+      for (const msg of history) {
+        addMessage(msg.role, msg.content);
+      }
+    }
+  } catch {
+    messagesEl.innerHTML = `<div style="padding:40px;text-align:center;color:var(--error)">Failed to load session history.</div>`;
+  }
+
   renderSessions();
   closeSidebar();
 }

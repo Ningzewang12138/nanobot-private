@@ -65,6 +65,7 @@ Once running:
 | `POST` | `/chat` | Synchronous chat |
 | `POST` | `/chat/stream` | Streaming chat (SSE) |
 | `GET` | `/sessions` | List sessions |
+| `GET` | `/sessions/{id}/messages?channel=api` | Fetch message history for a session |
 | `DELETE` | `/sessions/{id}?channel=api` | Delete a session |
 
 ### Chat Request

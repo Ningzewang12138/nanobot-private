@@ -419,7 +419,78 @@ class TestDeleteSession:
 
 
 # ===================================================================
-# F. Edge Cases
+# F. GET /sessions/{session_id}/messages
+# ===================================================================
+
+class TestSessionMessages:
+
+    async def test_messages_returns_history(
+        self,
+        client: httpx.AsyncClient,
+        mock_session_manager: InMemorySessionManager,
+    ):
+        session = mock_session_manager.get_or_create("api:chat1")
+        session.add_message("user", "Hello")
+        session.add_message("assistant", "Hi there!")
+
+        r = await client.get("/sessions/chat1/messages")
+        assert r.status_code == 200
+        data = r.json()
+        assert len(data) == 2
+        assert data[0]["role"] == "user"
+        assert data[0]["content"] == "Hello"
+        assert data[1]["role"] == "assistant"
+        assert data[1]["content"] == "Hi there!"
+
+    async def test_messages_not_found(self, client: httpx.AsyncClient):
+        r = await client.get("/sessions/nonexistent/messages")
+        assert r.status_code == 404
+
+    async def test_messages_custom_channel(
+        self,
+        client: httpx.AsyncClient,
+        mock_session_manager: InMemorySessionManager,
+    ):
+        session = mock_session_manager.get_or_create("cli:direct")
+        session.add_message("user", "from CLI")
+        session.add_message("assistant", "response")
+
+        r = await client.get("/sessions/direct/messages", params={"channel": "cli"})
+        assert r.status_code == 200
+        data = r.json()
+        assert len(data) == 2
+        assert data[0]["content"] == "from CLI"
+
+    async def test_messages_skips_tool_messages(
+        self,
+        client: httpx.AsyncClient,
+        mock_session_manager: InMemorySessionManager,
+    ):
+        session = mock_session_manager.get_or_create("api:tools")
+        session.add_message("user", "search something")
+        session.add_message("tool", "tool result data")  # should be skipped
+        session.add_message("assistant", "Here are the results")
+
+        r = await client.get("/sessions/tools/messages")
+        assert r.status_code == 200
+        data = r.json()
+        assert len(data) == 2
+        roles = [m["role"] for m in data]
+        assert "tool" not in roles
+
+    async def test_messages_empty_session(
+        self,
+        client: httpx.AsyncClient,
+        mock_session_manager: InMemorySessionManager,
+    ):
+        mock_session_manager.get_or_create("api:empty")
+        r = await client.get("/sessions/empty/messages")
+        assert r.status_code == 200
+        assert r.json() == []
+
+
+# ===================================================================
+# G. Edge Cases
 # ===================================================================
 
 class TestEdgeCases:

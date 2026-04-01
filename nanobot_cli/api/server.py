@@ -42,6 +42,12 @@ class SessionInfo(BaseModel):
     updated_at: str
 
 
+class MessageInfo(BaseModel):
+    role: str
+    content: str
+    timestamp: str | None = None
+
+
 class HealthResponse(BaseModel):
     status: str = "ok"
     version: str = __version__
@@ -207,6 +213,29 @@ def create_app(agent_loop, session_manager) -> FastAPI:
                 messages=len(session.messages),
                 updated_at=session.updated_at.isoformat(),
             ))
+        return result
+
+    # ------------------------------------------------------------------
+    # GET /sessions/{session_id}/messages
+    # ------------------------------------------------------------------
+
+    @app.get("/sessions/{session_id}/messages", response_model=list[MessageInfo])
+    async def get_session_messages(session_id: str, channel: str = "api"):
+        key = _session_key(session_id, channel)
+        known_keys = {item.get("key", "") for item in session_manager.list_sessions()}
+        if key not in known_keys:
+            raise HTTPException(status_code=404, detail="Session not found")
+        session = session_manager.get_or_create(key)
+        result = []
+        for msg in session.messages:
+            role = msg.get("role", "")
+            content = msg.get("content", "")
+            if role in ("user", "assistant") and isinstance(content, str) and content.strip():
+                result.append(MessageInfo(
+                    role=role,
+                    content=content,
+                    timestamp=msg.get("timestamp"),
+                ))
         return result
 
     # ------------------------------------------------------------------
