@@ -52,10 +52,10 @@ def _validate_url(url: str) -> tuple[bool, str]:
         return False, str(e)
 
 
-def _validate_url_safe(url: str) -> tuple[bool, str]:
+async def _validate_url_safe(url: str) -> tuple[bool, str]:
     """Validate URL with SSRF protection: scheme, domain, and resolved IP check."""
     from nanobot_cli.security.network import validate_url_target
-    return validate_url_target(url)
+    return await validate_url_target(url)
 
 
 def _format_results(query: str, items: list[dict[str, Any]], n: int) -> str:
@@ -91,6 +91,13 @@ class WebSearchTool(Tool):
 
         self.config = config if config is not None else WebSearchConfig()
         self.proxy = proxy
+        self._http_client: httpx.AsyncClient | None = None
+
+    def _client(self) -> httpx.AsyncClient:
+        """Return the shared HTTP client, creating it on first use."""
+        if self._http_client is None or self._http_client.is_closed:
+            self._http_client = httpx.AsyncClient(proxy=self.proxy)
+        return self._http_client
 
     async def execute(self, query: str, count: int | None = None, **kwargs: Any) -> str:
         provider = self.config.provider.strip().lower() or "brave"
@@ -115,14 +122,13 @@ class WebSearchTool(Tool):
             logger.warning("BRAVE_API_KEY not set, falling back to DuckDuckGo")
             return await self._search_duckduckgo(query, n)
         try:
-            async with httpx.AsyncClient(proxy=self.proxy) as client:
-                r = await client.get(
-                    "https://api.search.brave.com/res/v1/web/search",
-                    params={"q": query, "count": n},
-                    headers={"Accept": "application/json", "X-Subscription-Token": api_key},
-                    timeout=10.0,
-                )
-                r.raise_for_status()
+            r = await self._client().get(
+                "https://api.search.brave.com/res/v1/web/search",
+                params={"q": query, "count": n},
+                headers={"Accept": "application/json", "X-Subscription-Token": api_key},
+                timeout=10.0,
+            )
+            r.raise_for_status()
             items = [
                 {"title": x.get("title", ""), "url": x.get("url", ""), "content": x.get("description", "")}
                 for x in r.json().get("web", {}).get("results", [])
@@ -137,14 +143,13 @@ class WebSearchTool(Tool):
             logger.warning("TAVILY_API_KEY not set, falling back to DuckDuckGo")
             return await self._search_duckduckgo(query, n)
         try:
-            async with httpx.AsyncClient(proxy=self.proxy) as client:
-                r = await client.post(
-                    "https://api.tavily.com/search",
-                    headers={"Authorization": f"Bearer {api_key}"},
-                    json={"query": query, "max_results": n},
-                    timeout=15.0,
-                )
-                r.raise_for_status()
+            r = await self._client().post(
+                "https://api.tavily.com/search",
+                headers={"Authorization": f"Bearer {api_key}"},
+                json={"query": query, "max_results": n},
+                timeout=15.0,
+            )
+            r.raise_for_status()
             return _format_results(query, r.json().get("results", []), n)
         except Exception as e:
             return f"Error: {e}"
@@ -159,14 +164,13 @@ class WebSearchTool(Tool):
         if not is_valid:
             return f"Error: invalid SearXNG URL: {error_msg}"
         try:
-            async with httpx.AsyncClient(proxy=self.proxy) as client:
-                r = await client.get(
-                    endpoint,
-                    params={"q": query, "format": "json"},
-                    headers={"User-Agent": USER_AGENT},
-                    timeout=10.0,
-                )
-                r.raise_for_status()
+            r = await self._client().get(
+                endpoint,
+                params={"q": query, "format": "json"},
+                headers={"User-Agent": USER_AGENT},
+                timeout=10.0,
+            )
+            r.raise_for_status()
             return _format_results(query, r.json().get("results", []), n)
         except Exception as e:
             return f"Error: {e}"
@@ -178,14 +182,13 @@ class WebSearchTool(Tool):
             return await self._search_duckduckgo(query, n)
         try:
             headers = {"Accept": "application/json", "Authorization": f"Bearer {api_key}"}
-            async with httpx.AsyncClient(proxy=self.proxy) as client:
-                r = await client.get(
-                    f"https://s.jina.ai/",
-                    params={"q": query},
-                    headers=headers,
-                    timeout=15.0,
-                )
-                r.raise_for_status()
+            r = await self._client().get(
+                "https://s.jina.ai/",
+                params={"q": query},
+                headers=headers,
+                timeout=15.0,
+            )
+            r.raise_for_status()
             data = r.json().get("data", [])[:n]
             items = [
                 {"title": d.get("title", ""), "url": d.get("url", ""), "content": d.get("content", "")[:500]}
@@ -233,28 +236,43 @@ class WebFetchTool(Tool):
     def __init__(self, max_chars: int = 50000, proxy: str | None = None):
         self.max_chars = max_chars
         self.proxy = proxy
+        self._http_client: httpx.AsyncClient | None = None
+
+    def _client(self, *, follow_redirects: bool = False, timeout: float = 15.0) -> httpx.AsyncClient:
+        """Return the shared HTTP client, creating it on first use.
+
+        Note: follow_redirects and timeout are per-request options; the shared
+        client is created without them so it can be reused across calls.
+        """
+        if self._http_client is None or self._http_client.is_closed:
+            self._http_client = httpx.AsyncClient(proxy=self.proxy, max_redirects=MAX_REDIRECTS)
+        return self._http_client
 
     async def execute(self, url: str, extractMode: str = "markdown", maxChars: int | None = None, **kwargs: Any) -> Any:
         max_chars = maxChars or self.max_chars
-        is_valid, error_msg = _validate_url_safe(url)
+        is_valid, error_msg = await _validate_url_safe(url)
         if not is_valid:
             return json.dumps({"error": f"URL validation failed: {error_msg}", "url": url}, ensure_ascii=False)
 
         # Detect and fetch images directly to avoid Jina's textual image captioning
         try:
-            async with httpx.AsyncClient(proxy=self.proxy, follow_redirects=True, max_redirects=MAX_REDIRECTS, timeout=15.0) as client:
-                async with client.stream("GET", url, headers={"User-Agent": USER_AGENT}) as r:
-                    from nanobot_cli.security.network import validate_resolved_url
+            async with self._client().stream(
+                "GET", url,
+                headers={"User-Agent": USER_AGENT},
+                follow_redirects=True,
+                timeout=15.0,
+            ) as r:
+                from nanobot_cli.security.network import validate_resolved_url
 
-                    redir_ok, redir_err = validate_resolved_url(str(r.url))
-                    if not redir_ok:
-                        return json.dumps({"error": f"Redirect blocked: {redir_err}", "url": url}, ensure_ascii=False)
+                redir_ok, redir_err = await validate_resolved_url(str(r.url))
+                if not redir_ok:
+                    return json.dumps({"error": f"Redirect blocked: {redir_err}", "url": url}, ensure_ascii=False)
 
-                    ctype = r.headers.get("content-type", "")
-                    if ctype.startswith("image/"):
-                        r.raise_for_status()
-                        raw = await r.aread()
-                        return build_image_content_blocks(raw, ctype, url, f"(Image fetched from: {url})")
+                ctype = r.headers.get("content-type", "")
+                if ctype.startswith("image/"):
+                    r.raise_for_status()
+                    raw = await r.aread()
+                    return build_image_content_blocks(raw, ctype, url, f"(Image fetched from: {url})")
         except Exception as e:
             logger.debug("Pre-fetch image detection failed for {}: {}", url, e)
 
@@ -270,12 +288,15 @@ class WebFetchTool(Tool):
             jina_key = os.environ.get("JINA_API_KEY", "")
             if jina_key:
                 headers["Authorization"] = f"Bearer {jina_key}"
-            async with httpx.AsyncClient(proxy=self.proxy, timeout=20.0) as client:
-                r = await client.get(f"https://r.jina.ai/{url}", headers=headers)
-                if r.status_code == 429:
-                    logger.debug("Jina Reader rate limited, falling back to readability")
-                    return None
-                r.raise_for_status()
+            r = await self._client().get(
+                f"https://r.jina.ai/{url}",
+                headers=headers,
+                timeout=20.0,
+            )
+            if r.status_code == 429:
+                logger.debug("Jina Reader rate limited, falling back to readability")
+                return None
+            r.raise_for_status()
 
             data = r.json().get("data", {})
             title = data.get("title", "")
@@ -304,17 +325,16 @@ class WebFetchTool(Tool):
         from readability import Document
 
         try:
-            async with httpx.AsyncClient(
+            r = await self._client().get(
+                url,
+                headers={"User-Agent": USER_AGENT},
                 follow_redirects=True,
-                max_redirects=MAX_REDIRECTS,
                 timeout=30.0,
-                proxy=self.proxy,
-            ) as client:
-                r = await client.get(url, headers={"User-Agent": USER_AGENT})
-                r.raise_for_status()
+            )
+            r.raise_for_status()
 
             from nanobot_cli.security.network import validate_resolved_url
-            redir_ok, redir_err = validate_resolved_url(str(r.url))
+            redir_ok, redir_err = await validate_resolved_url(str(r.url))
             if not redir_ok:
                 return json.dumps({"error": f"Redirect blocked: {redir_err}", "url": url}, ensure_ascii=False)
 

@@ -243,15 +243,15 @@ def main(
 @app.command()
 def onboard(
     workspace: str | None = typer.Option(None, "--workspace", "-w", help="Workspace directory"),
-    config: str | None = typer.Option(None, "--config", "-c", help="Path to config file"),
+    config_file: str | None = typer.Option(None, "--config", "-c", help="Path to config file"),
     wizard: bool = typer.Option(False, "--wizard", help="Use interactive wizard"),
 ):
     """Initialize nanobot-cli configuration and workspace."""
     from nanobot_cli.config.loader import get_config_path, load_config, save_config, set_config_path
     from nanobot_cli.config.schema import Config
 
-    if config:
-        config_path = Path(config).expanduser().resolve()
+    if config_file:
+        config_path = Path(config_file).expanduser().resolve()
         set_config_path(config_path)
         console.print(f"[dim]Using config: {config_path}[/dim]")
     else:
@@ -311,7 +311,7 @@ def onboard(
     sync_workspace_templates(workspace_path)
 
     agent_cmd = 'nanobot-cli agent -m "Hello!"'
-    if config:
+    if config_file:
         agent_cmd += f" --config {config_path}"
 
     console.print(f"\n{__logo__} nanobot-cli is ready!")
@@ -425,6 +425,33 @@ def _warn_deprecated_config_keys(config_path: Path | None) -> None:
         )
 
 
+def _build_agent_loop(
+    cfg: "Config",
+    bus: Any,
+    cron: Any,
+    session_manager: Any | None = None,
+) -> Any:
+    """Construct an AgentLoop from the given config objects."""
+    from nanobot_cli.agent.loop import AgentLoop
+
+    return AgentLoop(
+        bus=bus,
+        provider=_make_provider(cfg),
+        workspace=cfg.workspace_path,
+        model=cfg.agents.defaults.model,
+        max_iterations=cfg.agents.defaults.max_tool_iterations,
+        context_window_tokens=cfg.agents.defaults.context_window_tokens,
+        web_search_config=cfg.tools.web.search,
+        web_proxy=cfg.tools.web.proxy or None,
+        exec_config=cfg.tools.exec,
+        cron_service=cron,
+        restrict_to_workspace=cfg.tools.restrict_to_workspace,
+        mcp_servers=cfg.tools.mcp_servers,
+        timezone=cfg.agents.defaults.timezone,
+        session_manager=session_manager,
+    )
+
+
 def _migrate_cron_store(config: "Config") -> None:
     """One-time migration: move legacy global cron store into the workspace."""
     from nanobot_cli.config.paths import get_cron_dir
@@ -454,7 +481,6 @@ def agent(
     """Interact with the agent directly."""
     from loguru import logger
 
-    from nanobot_cli.agent.loop import AgentLoop
     from nanobot_cli.bus.queue import MessageBus
     from nanobot_cli.cron.service import CronService
 
@@ -462,7 +488,6 @@ def agent(
     sync_workspace_templates(config.workspace_path)
 
     bus = MessageBus()
-    provider = _make_provider(config)
 
     # Preserve existing single-workspace installs, but keep custom workspaces clean.
     if is_default_workspace(config.workspace_path):
@@ -477,21 +502,7 @@ def agent(
     else:
         logger.disable("nanobot_cli")
 
-    agent_loop = AgentLoop(
-        bus=bus,
-        provider=provider,
-        workspace=config.workspace_path,
-        model=config.agents.defaults.model,
-        max_iterations=config.agents.defaults.max_tool_iterations,
-        context_window_tokens=config.agents.defaults.context_window_tokens,
-        web_search_config=config.tools.web.search,
-        web_proxy=config.tools.web.proxy or None,
-        exec_config=config.tools.exec,
-        cron_service=cron,
-        restrict_to_workspace=config.tools.restrict_to_workspace,
-        mcp_servers=config.tools.mcp_servers,
-        timezone=config.agents.defaults.timezone,
-    )
+    agent_loop = _build_agent_loop(config, bus, cron)
 
     # Shared reference for progress callbacks
     _thinking: ThinkingSpinner | None = None
@@ -664,7 +675,6 @@ def serve(
     """Start the REST API server."""
     from loguru import logger
 
-    from nanobot_cli.agent.loop import AgentLoop
     from nanobot_cli.api.server import create_app
     from nanobot_cli.bus.queue import MessageBus
     from nanobot_cli.cron.service import CronService
@@ -679,7 +689,6 @@ def serve(
         logger.disable("nanobot_cli")
 
     bus = MessageBus()
-    provider = _make_provider(cfg)
     session_manager = SessionManager(cfg.workspace_path)
 
     if is_default_workspace(cfg.workspace_path):
@@ -688,23 +697,10 @@ def serve(
     cron_store_path = cfg.workspace_path / "cron" / "jobs.json"
     cron = CronService(cron_store_path)
 
-    agent_loop = AgentLoop(
-        bus=bus,
-        provider=provider,
-        workspace=cfg.workspace_path,
-        model=cfg.agents.defaults.model,
-        max_iterations=cfg.agents.defaults.max_tool_iterations,
-        context_window_tokens=cfg.agents.defaults.context_window_tokens,
-        web_search_config=cfg.tools.web.search,
-        web_proxy=cfg.tools.web.proxy or None,
-        exec_config=cfg.tools.exec,
-        cron_service=cron,
-        restrict_to_workspace=cfg.tools.restrict_to_workspace,
-        mcp_servers=cfg.tools.mcp_servers,
-        timezone=cfg.agents.defaults.timezone,
-    )
+    # Pass session_manager so AgentLoop and the API share the same session store.
+    agent_loop = _build_agent_loop(cfg, bus, cron, session_manager=session_manager)
 
-    app = create_app(agent_loop, session_manager)
+    app = create_app(agent_loop, session_manager, api_config=cfg.api)
 
     console.print(f"{__logo__} nanobot-cli API server v{__version__}")
     console.print(f"  Listening on [cyan]http://{host}:{port}[/cyan]")

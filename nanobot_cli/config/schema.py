@@ -131,6 +131,27 @@ class ToolsConfig(Base):
     mcp_servers: dict[str, MCPServerConfig] = Field(default_factory=dict)
 
 
+class ApiConfig(Base):
+    """REST API server configuration."""
+
+    api_key: str = ""
+    """Shared secret for X-API-Key header auth. Empty string disables auth."""
+
+    allowed_origins: list[str] = Field(
+        default_factory=lambda: [
+            "http://localhost",
+            "http://localhost:3000",
+            "http://localhost:8000",
+            "http://localhost:8080",
+            "http://127.0.0.1",
+            "http://127.0.0.1:3000",
+            "http://127.0.0.1:8000",
+            "http://127.0.0.1:8080",
+        ]
+    )
+    """CORS allowed origins. Add your frontend origin here."""
+
+
 class Config(BaseSettings):
     """Root configuration for nanobot-cli."""
 
@@ -138,6 +159,7 @@ class Config(BaseSettings):
     channels: ChannelsConfig = Field(default_factory=ChannelsConfig, exclude=True)
     providers: ProvidersConfig = Field(default_factory=ProvidersConfig)
     tools: ToolsConfig = Field(default_factory=ToolsConfig)
+    api: ApiConfig = Field(default_factory=ApiConfig)
 
     @property
     def workspace_path(self) -> Path:

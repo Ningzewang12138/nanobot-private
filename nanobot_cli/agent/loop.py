@@ -33,7 +33,7 @@ from nanobot_cli.providers.base import LLMProvider
 from nanobot_cli.session.manager import Session, SessionManager
 
 if TYPE_CHECKING:
-    from nanobot_cli.config.schema import ChannelsConfig, ExecToolConfig, WebSearchConfig
+    from nanobot_cli.config.schema import ExecToolConfig, WebSearchConfig
     from nanobot_cli.cron.service import CronService
 
 
@@ -66,13 +66,11 @@ class AgentLoop:
         restrict_to_workspace: bool = False,
         session_manager: SessionManager | None = None,
         mcp_servers: dict | None = None,
-        channels_config: ChannelsConfig | None = None,
         timezone: str | None = None,
     ):
         from nanobot_cli.config.schema import ExecToolConfig, WebSearchConfig
 
         self.bus = bus
-        self.channels_config = channels_config
         self.provider = provider
         self.workspace = workspace
         self.model = model or provider.get_default_model()
@@ -217,7 +215,7 @@ class AgentLoop:
         ``resuming=True`` means tool calls follow (spinner should restart);
         ``resuming=False`` means this is the final response.
         """
-        loop_self = self
+        agent = self
 
         class _LoopHook(AgentHook):
             def __init__(self) -> None:
@@ -244,18 +242,18 @@ class AgentLoop:
             async def before_execute_tools(self, context: AgentHookContext) -> None:
                 if on_progress:
                     if not on_stream:
-                        thought = loop_self._strip_think(context.response.content if context.response else None)
+                        thought = agent._strip_think(context.response.content if context.response else None)
                         if thought:
                             await on_progress(thought)
-                    tool_hint = loop_self._strip_think(loop_self._tool_hint(context.tool_calls))
+                    tool_hint = agent._strip_think(agent._tool_hint(context.tool_calls))
                     await on_progress(tool_hint, tool_hint=True)
                 for tc in context.tool_calls:
                     args_str = json.dumps(tc.arguments, ensure_ascii=False)
                     logger.info("Tool call: {}({})", tc.name, args_str[:200])
-                loop_self._set_tool_context(channel, chat_id, message_id)
+                agent._set_tool_context(channel, chat_id, message_id)
 
             def finalize_content(self, context: AgentHookContext, content: str | None) -> str | None:
-                return loop_self._strip_think(content)
+                return agent._strip_think(content)
 
         result = await self.runner.run(AgentRunSpec(
             initial_messages=initial_messages,
@@ -303,7 +301,7 @@ class AgentLoop:
                 continue
             task = asyncio.create_task(self._dispatch(msg))
             self._active_tasks.setdefault(msg.session_key, []).append(task)
-            task.add_done_callback(lambda t, k=msg.session_key: self._active_tasks.get(k, []) and self._active_tasks[k].remove(t) if t in self._active_tasks.get(k, []) else None)
+            task.add_done_callback(lambda t, k=msg.session_key: self._remove_active_task(k, t))
 
     async def _dispatch(self, msg: InboundMessage) -> None:
         """Process a message: per-session serial, cross-session concurrent."""
@@ -380,6 +378,11 @@ class AgentLoop:
         task = asyncio.create_task(coro)
         self._background_tasks.append(task)
         task.add_done_callback(self._background_tasks.remove)
+
+    def _remove_active_task(self, key: str, task: asyncio.Task) -> None:
+        tasks = self._active_tasks.get(key)
+        if tasks and task in tasks:
+            tasks.remove(task)
 
     def stop(self) -> None:
         """Stop the agent loop."""
