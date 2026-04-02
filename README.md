@@ -91,20 +91,34 @@ data: {"type": "done", "response": "...", "session_id": "...", "usage": {...}}
 data: {"type": "error", "error": "..."}
 ```
 
+### API Authentication
+
+By default the API is open. To require an API key, set `api.api_key` in your config (or the `NANOBOT_CLI_API__API_KEY` environment variable). All endpoints except `/health` will then require the `X-API-Key` header.
+
+```bash
+nanobot-cli serve  # key checked against config api.api_key
+```
+
+### CORS
+
+The API defaults to localhost-only CORS origins (`http://localhost:*`, `http://127.0.0.1:*`). Add remote frontends via `api.allowed_origins` in config.
+
 ### curl Examples
 
 ```bash
-# Health
+# Health (no auth required)
 curl http://127.0.0.1:8000/health
 
-# Sync chat
+# Sync chat (with optional API key)
 curl -X POST http://127.0.0.1:8000/chat \
   -H "Content-Type: application/json" \
+  -H "X-API-Key: your-secret-key" \
   -d '{"message": "Hello", "session_id": "s1"}'
 
 # Streaming chat
 curl -N -X POST http://127.0.0.1:8000/chat/stream \
   -H "Content-Type: application/json" \
+  -H "X-API-Key: your-secret-key" \
   -d '{"message": "Hello", "session_id": "s1"}'
 ```
 
@@ -160,9 +174,20 @@ Config file: `~/.nanobot-cli/config.json`
     "web": { "search": { "provider": "brave", "apiKey": "" } },
     "exec": { "enable": true, "timeout": 60 },
     "mcpServers": {}
+  },
+  "api": {
+    "api_key": "",
+    "allowed_origins": [
+      "http://localhost:8000",
+      "http://127.0.0.1:8000"
+    ]
   }
 }
 ```
+
+**`api.api_key`** — Shared secret required in the `X-API-Key` request header. Leave empty to disable authentication (default).
+
+**`api.allowed_origins`** — CORS allowed origins list. Defaults to common localhost ports. Add your frontend origin if it differs.
 
 Environment variables with `NANOBOT_CLI_` prefix override config values (e.g., `NANOBOT_CLI_PROVIDERS__ANTHROPIC__API_KEY`).
 

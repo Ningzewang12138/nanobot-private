@@ -8,9 +8,10 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Security
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
+from fastapi.security import APIKeyHeader
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
 from pydantic import BaseModel, Field
@@ -96,13 +97,17 @@ class HealthResponse(BaseModel):
 # App factory
 # ---------------------------------------------------------------------------
 
-def create_app(agent_loop, session_manager) -> FastAPI:
+def create_app(agent_loop, session_manager, api_config=None) -> FastAPI:
     """Create a FastAPI app wired to the given AgentLoop.
 
     Args:
         agent_loop: An initialised ``AgentLoop`` instance.
         session_manager: The ``SessionManager`` used by *agent_loop*.
+        api_config: Optional ``ApiConfig`` for auth and CORS settings.
     """
+    from nanobot_cli.config.schema import ApiConfig
+
+    cfg = api_config or ApiConfig()
 
     app = FastAPI(
         title="nanobot-cli API",
@@ -113,13 +118,29 @@ def create_app(agent_loop, session_manager) -> FastAPI:
     # CORS — must be added before routes for consistent handling.
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=cfg.allowed_origins,
         allow_methods=["*"],
         allow_headers=["*"],
     )
 
-    # Serialise concurrent requests so the agent loop is not re-entered.
-    _lock = asyncio.Lock()
+    # ------------------------------------------------------------------
+    # Auth — X-API-Key header, skipped when api_key is empty.
+    # ------------------------------------------------------------------
+
+    _key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+
+    async def _require_auth(key: str | None = Security(_key_header)) -> None:
+        if cfg.api_key and key != cfg.api_key:
+            raise HTTPException(status_code=401, detail="Invalid or missing API key")
+
+    # ------------------------------------------------------------------
+    # Per-session locks — serialise only within a session, not globally.
+    # ------------------------------------------------------------------
+
+    _session_locks: dict[str, asyncio.Lock] = {}
+
+    def _get_lock(session_key: str) -> asyncio.Lock:
+        return _session_locks.setdefault(session_key, asyncio.Lock())
 
     # ------------------------------------------------------------------
     # Helpers
@@ -135,12 +156,12 @@ def create_app(agent_loop, session_manager) -> FastAPI:
     # POST /chat  (synchronous)
     # ------------------------------------------------------------------
 
-    @app.post("/chat", response_model=ChatResponse)
+    @app.post("/chat", response_model=ChatResponse, dependencies=[Depends(_require_auth)])
     async def chat(req: ChatRequest):
         sid = _resolve_session_id(req)
         key = _session_key(sid, req.channel)
 
-        async with _lock:
+        async with _get_lock(key):
             response = await agent_loop.process_direct(
                 content=req.message,
                 session_key=key,
@@ -157,7 +178,7 @@ def create_app(agent_loop, session_manager) -> FastAPI:
     # POST /chat/stream  (SSE)
     # ------------------------------------------------------------------
 
-    @app.post("/chat/stream")
+    @app.post("/chat/stream", dependencies=[Depends(_require_auth)])
     async def chat_stream(req: ChatRequest):
         sid = _resolve_session_id(req)
         key = _session_key(sid, req.channel)
@@ -178,7 +199,7 @@ def create_app(agent_loop, session_manager) -> FastAPI:
 
             async def run_agent():
                 try:
-                    async with _lock:
+                    async with _get_lock(key):
                         response = await agent_loop.process_direct(
                             content=req.message,
                             session_key=key,
@@ -234,7 +255,7 @@ def create_app(agent_loop, session_manager) -> FastAPI:
     # GET /sessions
     # ------------------------------------------------------------------
 
-    @app.get("/sessions", response_model=list[SessionInfo])
+    @app.get("/sessions", response_model=list[SessionInfo], dependencies=[Depends(_require_auth)])
     async def list_sessions():
         items = session_manager.list_sessions()
         result = []
@@ -258,7 +279,7 @@ def create_app(agent_loop, session_manager) -> FastAPI:
     # GET /sessions/{session_id}/messages
     # ------------------------------------------------------------------
 
-    @app.get("/sessions/{session_id}/messages", response_model=list[MessageInfo])
+    @app.get("/sessions/{session_id}/messages", response_model=list[MessageInfo], dependencies=[Depends(_require_auth)])
     async def get_session_messages(session_id: str, channel: str = "api"):
         key = _session_key(session_id, channel)
         known_keys = {item.get("key", "") for item in session_manager.list_sessions()}
@@ -304,7 +325,7 @@ def create_app(agent_loop, session_manager) -> FastAPI:
     # DELETE /sessions/{session_id}
     # ------------------------------------------------------------------
 
-    @app.delete("/sessions/{session_id}")
+    @app.delete("/sessions/{session_id}", dependencies=[Depends(_require_auth)])
     async def delete_session(session_id: str, channel: str = "api"):
         key = _session_key(session_id, channel)
         deleted = session_manager.delete(key)

@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from datetime import datetime
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -49,7 +50,7 @@ class TestHealth:
         assert r.status_code == 200
         data = r.json()
         assert data["status"] == "ok"
-        assert data["version"] == "0.1.0"
+        assert data["version"] == nanobot_cli.__version__
 
     async def test_health_version_matches_package(self, client: httpx.AsyncClient):
         r = await client.get("/health")
@@ -349,9 +350,6 @@ class TestSessionsList:
         assert ids == {"one", "two"}
 
 
-# We need datetime import for the ISO check above
-from datetime import datetime
-
 
 # ===================================================================
 # E. DELETE /sessions/{session_id}
@@ -568,10 +566,35 @@ class TestSessionMessages:
 
 class TestEdgeCases:
 
-    async def test_chat_concurrent_requests_serialized(
+    async def test_chat_same_session_requests_serialized(
         self, client: httpx.AsyncClient, mock_agent_loop: AsyncMock,
     ):
-        """Two concurrent /chat POSTs should be serialized by the lock."""
+        """Two concurrent /chat POSTs for the SAME session should be serialized."""
+        timestamps: list[tuple[float, float]] = []
+
+        async def slow_process(content, session_key, channel, chat_id, **kw):
+            start = time.monotonic()
+            await asyncio.sleep(0.05)
+            end = time.monotonic()
+            timestamps.append((start, end))
+            return _default_outbound()
+
+        mock_agent_loop.process_direct.side_effect = slow_process
+
+        # Both requests share the same session_id → same lock → must serialize.
+        await asyncio.gather(
+            client.post("/chat", json={"message": "A", "session_id": "shared"}),
+            client.post("/chat", json={"message": "B", "session_id": "shared"}),
+        )
+
+        assert len(timestamps) == 2
+        first, second = sorted(timestamps, key=lambda t: t[0])
+        assert second[0] >= first[1] - 0.01  # second starts after first ends
+
+    async def test_chat_different_sessions_run_in_parallel(
+        self, client: httpx.AsyncClient, mock_agent_loop: AsyncMock,
+    ):
+        """Two concurrent /chat POSTs for DIFFERENT sessions should run in parallel."""
         timestamps: list[tuple[float, float]] = []
 
         async def slow_process(content, session_key, channel, chat_id, **kw):
@@ -584,14 +607,14 @@ class TestEdgeCases:
         mock_agent_loop.process_direct.side_effect = slow_process
 
         await asyncio.gather(
-            client.post("/chat", json={"message": "A"}),
-            client.post("/chat", json={"message": "B"}),
+            client.post("/chat", json={"message": "A", "session_id": "sess-a"}),
+            client.post("/chat", json={"message": "B", "session_id": "sess-b"}),
         )
 
         assert len(timestamps) == 2
-        # Second call should start after first ends (serialized)
         first, second = sorted(timestamps, key=lambda t: t[0])
-        assert second[0] >= first[1] - 0.01  # small tolerance
+        # Parallel: second should start before first ends (overlap).
+        assert second[0] < first[1]
 
     async def test_unknown_endpoint_returns_404(self, client: httpx.AsyncClient):
         r = await client.get("/nonexistent")
