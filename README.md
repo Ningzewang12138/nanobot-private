@@ -93,15 +93,32 @@ data: {"type": "error", "error": "..."}
 
 ### API Authentication
 
-By default the API is open. To require an API key, set `api.api_key` in your config (or the `NANOBOT_CLI_API__API_KEY` environment variable). All endpoints except `/health` will then require the `X-API-Key` header.
+By default the API is open (no key required). To require an API key, set `api.apiKey` in your config file or the `NANOBOT_CLI_API__API_KEY` environment variable. All endpoints except `GET /health` will then require the `X-API-Key` request header.
 
 ```bash
-nanobot-cli serve  # key checked against config api.api_key
+# Set key in config
+# "api": { "apiKey": "your-secret-key" }
+
+# Or via environment variable
+NANOBOT_CLI_API__API_KEY=your-secret-key nanobot-cli serve
 ```
 
 ### CORS
 
-The API defaults to localhost-only CORS origins (`http://localhost:*`, `http://127.0.0.1:*`). Add remote frontends via `api.allowed_origins` in config.
+The API defaults to localhost-only CORS origins. Override via `api.allowedOrigins` in config to add remote frontends:
+
+```json
+"api": {
+  "allowedOrigins": [
+    "http://localhost:3000",
+    "https://your-frontend.example.com"
+  ]
+}
+```
+
+### Concurrency
+
+Each session has its own lock. Requests within the same session are serialized (the agent completes one turn before starting the next); requests from different sessions run fully in parallel. The number of concurrent sessions is bounded by `NANOBOT_CLI_MAX_CONCURRENT_REQUESTS` (default `3`; set to `0` for unlimited).
 
 ### curl Examples
 
@@ -176,8 +193,9 @@ Config file: `~/.nanobot-cli/config.json`
     "mcpServers": {}
   },
   "api": {
-    "api_key": "",
-    "allowed_origins": [
+    "apiKey": "",
+    "allowedOrigins": [
+      "http://localhost:3000",
       "http://localhost:8000",
       "http://127.0.0.1:8000"
     ]
@@ -185,9 +203,9 @@ Config file: `~/.nanobot-cli/config.json`
 }
 ```
 
-**`api.api_key`** — Shared secret required in the `X-API-Key` request header. Leave empty to disable authentication (default).
+**`api.apiKey`** — Shared secret required in the `X-API-Key` request header. Leave empty to disable authentication (default).
 
-**`api.allowed_origins`** — CORS allowed origins list. Defaults to common localhost ports. Add your frontend origin if it differs.
+**`api.allowedOrigins`** — CORS allowed origins list. Defaults to common localhost ports. Add your frontend origin if it differs.
 
 Environment variables with `NANOBOT_CLI_` prefix override config values (e.g., `NANOBOT_CLI_PROVIDERS__ANTHROPIC__API_KEY`).
 
@@ -254,6 +272,14 @@ nanobot_cli/
   templates/     Default workspace templates
   utils/         Helpers (token estimation, text processing)
 ```
+
+## Security
+
+- **API key auth** — set `api.apiKey` to protect the REST API; unauthenticated access is only safe on loopback interfaces
+- **CORS** — defaults to localhost-only; restrict further before exposing the server externally
+- **SSRF protection** — web fetch and shell commands perform async DNS resolution to block requests to private/internal addresses
+- **Shell guards** — the `exec` tool blocks patterns like `rm -rf`, `dd`, `shutdown`, and path traversal; combine with `tools.restrictToWorkspace: true` for stronger isolation
+- **File sandboxing** — set `tools.restrictToWorkspace: true` to confine file operations to the workspace directory
 
 ## Requirements
 
