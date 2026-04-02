@@ -44,8 +44,47 @@ class SessionInfo(BaseModel):
 
 class MessageInfo(BaseModel):
     role: str
+    type: str = "message"   # "message" | "action"
     content: str
+    thinking: str | None = None
     timestamp: str | None = None
+
+
+# ---------------------------------------------------------------------------
+# Message helpers
+# ---------------------------------------------------------------------------
+
+def _extract_text_content(content) -> str:
+    """Extract plain text from a string or list of content blocks."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, dict):
+                if block.get("type") in ("text", "input_text", "output_text"):
+                    text = block.get("text", "")
+                    if text:
+                        parts.append(text)
+        return "\n".join(parts)
+    return ""
+
+
+def _extract_thinking(msg: dict) -> str | None:
+    """Return reasoning/thinking text stored alongside an assistant message."""
+    reasoning = msg.get("reasoning_content")
+    if isinstance(reasoning, str) and reasoning.strip():
+        return reasoning.strip()
+    thinking_blocks = msg.get("thinking_blocks")
+    if isinstance(thinking_blocks, list):
+        parts = []
+        for block in thinking_blocks:
+            if isinstance(block, dict) and block.get("type") == "thinking":
+                text = block.get("thinking") or block.get("text", "")
+                if text:
+                    parts.append(text)
+        return "\n\n".join(parts) if parts else None
+    return None
 
 
 class HealthResponse(BaseModel):
@@ -229,12 +268,35 @@ def create_app(agent_loop, session_manager) -> FastAPI:
         result = []
         for msg in session.messages:
             role = msg.get("role", "")
-            content = msg.get("content", "")
-            if role in ("user", "assistant") and isinstance(content, str) and content.strip():
+            if role not in ("user", "assistant"):
+                continue
+
+            content = _extract_text_content(msg.get("content") or "")
+            thinking = _extract_thinking(msg)
+            timestamp = msg.get("timestamp")
+
+            # Emit one action entry per tool call so the UI can show what the agent did.
+            if role == "assistant":
+                for tc in (msg.get("tool_calls") or []):
+                    fn = tc.get("function", {})
+                    name = fn.get("name", "unknown")
+                    try:
+                        args = json.loads(fn.get("arguments", "{}"))
+                        first_str = next((v for v in args.values() if isinstance(v, str)), None)
+                        label = f'{name}("{first_str[:50]}")' if first_str else name
+                    except Exception:
+                        label = name
+                    result.append(MessageInfo(
+                        role="assistant", type="action", content=label, timestamp=timestamp
+                    ))
+
+            if content.strip() or thinking:
                 result.append(MessageInfo(
                     role=role,
+                    type="message",
                     content=content,
-                    timestamp=msg.get("timestamp"),
+                    thinking=thinking,
+                    timestamp=timestamp,
                 ))
         return result
 

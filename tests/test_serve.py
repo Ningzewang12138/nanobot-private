@@ -488,6 +488,79 @@ class TestSessionMessages:
         assert r.status_code == 200
         assert r.json() == []
 
+    async def test_messages_extracts_list_content(
+        self,
+        client: httpx.AsyncClient,
+        mock_session_manager: InMemorySessionManager,
+    ):
+        session = mock_session_manager.get_or_create("api:listcontent")
+        session.messages.append({
+            "role": "user",
+            "content": [{"type": "text", "text": "Hello from list"}],
+            "timestamp": "2026-01-01T00:00:00",
+        })
+        r = await client.get("/sessions/listcontent/messages")
+        assert r.status_code == 200
+        data = r.json()
+        assert len(data) == 1
+        assert data[0]["content"] == "Hello from list"
+
+    async def test_messages_includes_reasoning_content(
+        self,
+        client: httpx.AsyncClient,
+        mock_session_manager: InMemorySessionManager,
+    ):
+        session = mock_session_manager.get_or_create("api:thinking")
+        session.messages.append({
+            "role": "user",
+            "content": "What is 2+2?",
+            "timestamp": "2026-01-01T00:00:00",
+        })
+        session.messages.append({
+            "role": "assistant",
+            "content": "It is 4.",
+            "reasoning_content": "2 plus 2 equals 4, clearly.",
+            "timestamp": "2026-01-01T00:00:01",
+        })
+        r = await client.get("/sessions/thinking/messages")
+        assert r.status_code == 200
+        data = r.json()
+        assert len(data) == 2
+        assert data[1]["thinking"] == "2 plus 2 equals 4, clearly."
+        assert data[1]["content"] == "It is 4."
+
+    async def test_messages_includes_tool_actions(
+        self,
+        client: httpx.AsyncClient,
+        mock_session_manager: InMemorySessionManager,
+    ):
+        session = mock_session_manager.get_or_create("api:toolactions")
+        session.messages.append({"role": "user", "content": "search for python"})
+        session.messages.append({
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{
+                "id": "tc1", "type": "function",
+                "function": {"name": "web_search", "arguments": '{"query": "python async"}'},
+            }],
+        })
+        session.messages.append({"role": "assistant", "content": "Here are the results."})
+
+        r = await client.get("/sessions/toolactions/messages")
+        assert r.status_code == 200
+        data = r.json()
+
+        types = [m["type"] for m in data]
+        assert "action" in types
+
+        action = next(m for m in data if m["type"] == "action")
+        assert "web_search" in action["content"]
+        assert action["role"] == "assistant"
+
+        # Final assistant message is still present
+        messages = [m for m in data if m["type"] == "message"]
+        assert any(m["content"] == "Here are the results." for m in messages)
+
 
 # ===================================================================
 # G. Edge Cases

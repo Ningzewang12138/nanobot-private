@@ -70,6 +70,13 @@ a{color:var(--accent)}
 .message-content th{background:var(--bg-tertiary)}
 .progress-line{font-size:12px;color:var(--text-dim);padding:4px 16px;font-style:italic}
 .usage-info{font-size:11px;color:var(--text-dim);padding:2px 4px;margin-top:4px}
+.thinking-block{margin:4px 0 8px}
+.thinking-block summary{font-size:11px;color:var(--text-dim);cursor:pointer;user-select:none;list-style:none;display:flex;align-items:center;gap:4px}
+.thinking-block summary::-webkit-details-marker{display:none}
+.thinking-block summary::before{content:'▶';font-size:9px;transition:transform .15s}
+details[open].thinking-block summary::before{transform:rotate(90deg)}
+.thinking-block summary:hover{color:var(--text)}
+.thinking-content{background:var(--bg);border-left:2px solid var(--border);padding:8px 12px;margin-top:6px;font-size:12px;color:var(--text-dim);line-height:1.6;white-space:pre-wrap;word-break:break-word;max-height:280px;overflow-y:auto;border-radius:0 4px 4px 0}
 
 /* Thinking indicator */
 .thinking{align-self:flex-start;padding:12px 16px}
@@ -230,11 +237,11 @@ async function apiGetSessionMessages(id, channel = 'api') {
   return r.json();
 }
 
-async function apiChatStream(message, sessionId) {
+async function apiChatStream(message, sessionId, channel = 'api') {
   return fetch(`${API_BASE}/chat/stream`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ message, session_id: sessionId })
+    body: JSON.stringify({ message, session_id: sessionId, channel })
   });
 }
 
@@ -326,8 +333,13 @@ async function switchSession(id, channel = 'api') {
       messagesEl.innerHTML = `<div style="padding:40px;text-align:center;color:var(--text-dim)">Session <strong>${escapeHtml(id)}</strong> — no messages yet. Send a message to start.</div>`;
     } else {
       for (const msg of history) {
-        addMessage(msg.role, msg.content);
+        if (msg.type === 'action') {
+          addProgress(`🔧 ${msg.content}`);
+        } else {
+          addMessage(msg.role, msg.content, null, msg.thinking);
+        }
       }
+      scrollToBottom();
     }
   } catch {
     messagesEl.innerHTML = `<div style="padding:40px;text-align:center;color:var(--error)">Failed to load session history.</div>`;
@@ -341,15 +353,28 @@ async function deleteSession(id, channel = 'api') {
   if (!confirm(`Delete session "${id}"?`)) return;
   try {
     await apiDeleteSession(id, channel);
-    if (id === currentSessionId) newSession();
-    else refreshSessions();
+    if (id === currentSessionId && channel === currentChannel) {
+      // Reset silently — no name prompt
+      currentSessionId = generateId();
+      currentChannel = 'api';
+      $('sessionName').textContent = currentSessionId;
+      $('messages').innerHTML = `
+        <div class="welcome">
+          <div>
+            <div class="logo-big">&#x1f408;</div>
+            <h1>nanobot-cli</h1>
+            <p>Type a message below to start chatting with the AI agent. Your conversation will be streamed in real-time.</p>
+          </div>
+        </div>`;
+    }
+    refreshSessions();
   } catch { /* ignore */ }
 }
 
 // ---------------------------------------------------------------------------
 // Chat
 // ---------------------------------------------------------------------------
-function addMessage(role, content, extra) {
+function addMessage(role, content, extra, thinking) {
   // Remove welcome screen
   const welcome = $('messages').querySelector('.welcome');
   if (welcome) welcome.remove();
@@ -361,6 +386,20 @@ function addMessage(role, content, extra) {
   label.className = 'message-label';
   label.textContent = role === 'user' ? 'You' : 'nanobot-cli';
   msg.appendChild(label);
+
+  // Collapsible thinking block (reasoning_content / thinking_blocks)
+  if (thinking) {
+    const details = document.createElement('details');
+    details.className = 'thinking-block';
+    const summary = document.createElement('summary');
+    summary.textContent = 'Thinking';
+    const pre = document.createElement('div');
+    pre.className = 'thinking-content';
+    pre.textContent = thinking;
+    details.appendChild(summary);
+    details.appendChild(pre);
+    msg.appendChild(details);
+  }
 
   const bubble = document.createElement('div');
   bubble.className = 'message-content';
@@ -422,7 +461,7 @@ async function sendMessage() {
   let bubble = null;
 
   try {
-    const response = await apiChatStream(text, currentSessionId);
+    const response = await apiChatStream(text, currentSessionId, currentChannel);
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
     }
