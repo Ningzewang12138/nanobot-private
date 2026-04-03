@@ -174,10 +174,17 @@ button:hover{background:var(--border)}
 // State
 // ---------------------------------------------------------------------------
 const API_BASE = window.location.origin;
+const WS_BASE = API_BASE.replace(/^http/, 'ws');
 let currentSessionId = generateId();
 let currentChannel = 'api';
 let isStreaming = false;
 let sessions = [];
+
+// WebSocket state
+let _ws = null;
+let _wsSubscribedKey = null;   // "channel:sessionId" the socket is subscribed to
+let _wsReconnectTimer = null;
+let _wsReconnectDelay = 1000;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -243,6 +250,70 @@ async function apiChatStream(message, sessionId, channel = 'api') {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ message, session_id: sessionId, channel })
   });
+}
+
+// ---------------------------------------------------------------------------
+// WebSocket — persistent push channel for subagent results
+// ---------------------------------------------------------------------------
+function _currentWsKey() {
+  return `${currentChannel}:${currentSessionId}`;
+}
+
+function wsConnect() {
+  const wantKey = _currentWsKey();
+  if (_ws && _ws.readyState <= 1 && _wsSubscribedKey === wantKey) return;
+  wsDisconnect();
+
+  const url = `${WS_BASE}/ws/${encodeURIComponent(currentSessionId)}?channel=${encodeURIComponent(currentChannel)}`;
+  let ws;
+  try { ws = new WebSocket(url); } catch { return; }
+  _ws = ws;
+  _wsSubscribedKey = wantKey;
+
+  ws.onopen = () => {
+    _wsReconnectDelay = 1000;
+    if (_wsReconnectTimer) { clearTimeout(_wsReconnectTimer); _wsReconnectTimer = null; }
+  };
+
+  ws.onmessage = (ev) => {
+    let event;
+    try { event = JSON.parse(ev.data); } catch { return; }
+    if (event.type === 'ping') return;
+
+    if (event.type === 'subagent_result') {
+      const incomingKey = `${event.channel || 'api'}:${event.session_id || ''}`;
+      if (incomingKey !== _currentWsKey()) return;
+      if (event.content) {
+        addMessage('assistant', event.content);
+        refreshSessions();
+      }
+    }
+  };
+
+  ws.onclose = () => {
+    _ws = null;
+    _wsReconnectTimer = setTimeout(() => {
+      _wsReconnectDelay = Math.min(_wsReconnectDelay * 2, 30000);
+      wsConnect();
+    }, _wsReconnectDelay);
+  };
+
+  ws.onerror = () => ws.close();
+}
+
+function wsDisconnect() {
+  if (_ws) {
+    _ws.onclose = null;
+    _ws.close();
+    _ws = null;
+  }
+  if (_wsReconnectTimer) { clearTimeout(_wsReconnectTimer); _wsReconnectTimer = null; }
+}
+
+function wsResubscribe() {
+  const wantKey = _currentWsKey();
+  if (_wsSubscribedKey === wantKey && _ws && _ws.readyState <= 1) return;
+  wsConnect();
 }
 
 // ---------------------------------------------------------------------------
@@ -314,6 +385,7 @@ function newSession() {
         <p>Type a message below to start chatting with the AI agent.</p>
       </div>
     </div>`;
+  wsResubscribe();
   refreshSessions();
   closeSidebar();
 }
@@ -322,6 +394,7 @@ async function switchSession(id, channel = 'api') {
   currentSessionId = id;
   currentChannel = channel;
   $('sessionName').textContent = id;
+  wsResubscribe();
 
   const messagesEl = $('messages');
   messagesEl.innerHTML = '<div style="padding:40px;text-align:center;color:var(--text-dim)">Loading history...</div>';
@@ -584,6 +657,7 @@ function closeSidebar() {
 $('sessionName').textContent = currentSessionId;
 checkHealth();
 refreshSessions();
+wsConnect();
 setInterval(checkHealth, 30000);
 setInterval(refreshSessions, 15000);
 </script>

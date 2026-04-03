@@ -666,8 +666,8 @@ def agent(
 
 @app.command()
 def serve(
-    port: int = typer.Option(8000, "--port", "-p", help="Server port"),
-    host: str = typer.Option("0.0.0.0", "--host", help="Server host"),
+    port: int = typer.Option(8200, "--port", "-p", help="Server port"),
+    host: str = typer.Option("127.0.0.1", "--host", help="Server host"),
     workspace: str | None = typer.Option(None, "--workspace", "-w", help="Workspace directory"),
     config: str | None = typer.Option(None, "--config", "-c", help="Config file path"),
     logs: bool = typer.Option(False, "--logs/--no-logs", help="Show nanobot-cli runtime logs"),
@@ -700,7 +700,7 @@ def serve(
     # Pass session_manager so AgentLoop and the API share the same session store.
     agent_loop = _build_agent_loop(cfg, bus, cron, session_manager=session_manager)
 
-    app = create_app(agent_loop, session_manager, api_config=cfg.api)
+    app = create_app(agent_loop, session_manager, api_config=cfg.api, bus=bus)
 
     console.print(f"{__logo__} nanobot-cli API server v{__version__}")
     console.print(f"  Listening on [cyan]http://{host}:{port}[/cyan]")

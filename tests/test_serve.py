@@ -102,15 +102,17 @@ class TestChat:
         assert call_kwargs.kwargs["session_key"] == "telegram:s1"
         assert call_kwargs.kwargs["channel"] == "telegram"
 
-    async def test_chat_custom_chat_id(
+    async def test_chat_uses_session_id_as_chat_id(
         self, client: httpx.AsyncClient, mock_agent_loop: AsyncMock,
     ):
+        # chat_id is always the resolved session_id so that subagent results
+        # can route back to the correct session via the bus.
         await client.post(
             "/chat",
             json={"message": "Hi", "session_id": "s1", "chat_id": "room42"},
         )
         call_kwargs = mock_agent_loop.process_direct.call_args
-        assert call_kwargs.kwargs["chat_id"] == "room42"
+        assert call_kwargs.kwargs["chat_id"] == "s1"
 
     async def test_chat_agent_returns_none(
         self, client: httpx.AsyncClient, mock_agent_loop: AsyncMock,
@@ -149,7 +151,7 @@ class TestChat:
         assert call_kwargs["content"] == "Say hello"
         assert call_kwargs["session_key"] == "web:s1"
         assert call_kwargs["channel"] == "web"
-        assert call_kwargs["chat_id"] == "room1"
+        assert call_kwargs["chat_id"] == "s1"  # always session_id for subagent routing
         # Sync endpoint should NOT pass streaming callbacks
         assert "on_progress" not in call_kwargs
         assert "on_stream" not in call_kwargs

@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Security
+from fastapi import Depends, FastAPI, HTTPException, Query, Security, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.security import APIKeyHeader
@@ -95,20 +95,61 @@ class HealthResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# WebSocket connection manager
+# ---------------------------------------------------------------------------
+
+class WsManager:
+    """Tracks active WebSocket connections per session key."""
+
+    def __init__(self) -> None:
+        self._conns: dict[str, set[WebSocket]] = {}
+
+    def connect(self, session_key: str, ws: WebSocket) -> None:
+        self._conns.setdefault(session_key, set()).add(ws)
+
+    def disconnect(self, session_key: str, ws: WebSocket) -> None:
+        conns = self._conns.get(session_key)
+        if conns:
+            conns.discard(ws)
+            if not conns:
+                del self._conns[session_key]
+
+    async def broadcast(self, session_key: str, event: dict[str, Any]) -> None:
+        conns = self._conns.get(session_key, set())
+        if not conns:
+            return
+        data = json.dumps(event, ensure_ascii=False)
+        dead: set[WebSocket] = set()
+        for ws in list(conns):
+            try:
+                await ws.send_text(data)
+            except Exception:
+                dead.add(ws)
+        for ws in dead:
+            self.disconnect(session_key, ws)
+
+    def session_count(self) -> int:
+        return sum(len(v) for v in self._conns.values())
+
+
+# ---------------------------------------------------------------------------
 # App factory
 # ---------------------------------------------------------------------------
 
-def create_app(agent_loop, session_manager, api_config=None) -> FastAPI:
+def create_app(agent_loop, session_manager, api_config=None, bus=None) -> FastAPI:
     """Create a FastAPI app wired to the given AgentLoop.
 
     Args:
         agent_loop: An initialised ``AgentLoop`` instance.
         session_manager: The ``SessionManager`` used by *agent_loop*.
         api_config: Optional ``ApiConfig`` for auth and CORS settings.
+        bus: Optional ``MessageBus``; when provided, outbound messages are
+             fanned out to connected WebSocket clients.
     """
     from nanobot_cli.config.schema import ApiConfig
 
     cfg = api_config or ApiConfig()
+    ws_manager = WsManager()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -116,15 +157,49 @@ def create_app(agent_loop, session_manager, api_config=None) -> FastAPI:
         # consumed and processed (session history updated) even after the
         # original SSE connection has closed.
         loop_task = asyncio.create_task(agent_loop.run())
+
+        # Fan out outbound bus messages to connected WebSocket clients.
+        ws_task: asyncio.Task | None = None
+        if bus is not None:
+            async def _ws_outbound_loop() -> None:
+                _SKIP = frozenset(("_progress", "_stream_delta", "_stream_end", "_streamed"))
+                while True:
+                    try:
+                        msg = await asyncio.wait_for(bus.consume_outbound(), timeout=1.0)
+                        meta = msg.metadata or {}
+                        if any(meta.get(k) for k in _SKIP):
+                            continue
+                        if not msg.content:
+                            continue
+                        session_key = f"{msg.channel}:{msg.chat_id}"
+                        event = {
+                            "type": "subagent_result",
+                            "content": msg.content,
+                            "session_id": msg.chat_id,
+                            "channel": msg.channel,
+                        }
+                        await ws_manager.broadcast(session_key, event)
+                    except asyncio.TimeoutError:
+                        continue
+                    except asyncio.CancelledError:
+                        break
+                    except Exception as exc:
+                        logger.warning("WS outbound consumer error: {}", exc)
+
+            ws_task = asyncio.create_task(_ws_outbound_loop())
+
         try:
             yield
         finally:
             agent_loop.stop()
             loop_task.cancel()
-            try:
-                await loop_task
-            except (asyncio.CancelledError, Exception):
-                pass
+            if ws_task is not None:
+                ws_task.cancel()
+            for t in ([loop_task] + ([ws_task] if ws_task else [])):
+                try:
+                    await t
+                except (asyncio.CancelledError, Exception):
+                    pass
 
     app = FastAPI(
         title="nanobot-cli API",
@@ -184,7 +259,9 @@ def create_app(agent_loop, session_manager, api_config=None) -> FastAPI:
                 content=req.message,
                 session_key=key,
                 channel=req.channel,
-                chat_id=req.chat_id,
+                # Use session_id as chat_id so subagents can route their
+                # results back to the correct session.
+                chat_id=sid,
             )
 
         content = response.content if response else ""
@@ -222,7 +299,9 @@ def create_app(agent_loop, session_manager, api_config=None) -> FastAPI:
                             content=req.message,
                             session_key=key,
                             channel=req.channel,
-                            chat_id=req.chat_id,
+                            # Use session_id as chat_id so subagents can route
+                            # their results back to the correct session.
+                            chat_id=sid,
                             on_progress=on_progress,
                             on_stream=on_stream,
                             on_stream_end=on_stream_end,
@@ -350,6 +429,45 @@ def create_app(agent_loop, session_manager, api_config=None) -> FastAPI:
         if not deleted:
             raise HTTPException(status_code=404, detail="Session not found")
         return {"status": "deleted", "session_id": session_id}
+
+    # ------------------------------------------------------------------
+    # WebSocket /ws/{session_id}
+    # Push async events (subagent results, background tasks) to the client.
+    # ------------------------------------------------------------------
+
+    @app.websocket("/ws/{session_id}")
+    async def ws_endpoint(
+        websocket: WebSocket,
+        session_id: str,
+        channel: str = "api",
+        api_key: str | None = Query(default=None, alias="api_key"),
+    ):
+        # Auth: check query-param api_key when a server key is configured.
+        if cfg.api_key and api_key != cfg.api_key:
+            await websocket.close(code=4001, reason="Unauthorized")
+            return
+
+        await websocket.accept()
+        session_key = _session_key(session_id, channel)
+        ws_manager.connect(session_key, websocket)
+        logger.info("WS connected: {} ({})", session_id, session_key)
+
+        try:
+            while True:
+                # Wait for a client message or ping timeout.
+                try:
+                    await asyncio.wait_for(websocket.receive_text(), timeout=25.0)
+                    # Ignore client-sent text (could be a keep-alive ping).
+                except asyncio.TimeoutError:
+                    # Send a server-side ping to detect dead connections.
+                    await websocket.send_text(json.dumps({"type": "ping"}))
+        except WebSocketDisconnect:
+            pass
+        except Exception:
+            pass
+        finally:
+            ws_manager.disconnect(session_key, websocket)
+            logger.info("WS disconnected: {}", session_id)
 
     # ------------------------------------------------------------------
     # Static files — Web UI at /ui
