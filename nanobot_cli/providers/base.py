@@ -78,7 +78,7 @@ class LLMProvider(ABC):
     while maintaining a consistent interface.
     """
 
-    _CHAT_RETRY_DELAYS = (1, 2, 4)
+    _CHAT_RETRY_DELAYS = (1, 2, 4, 8, 16)
     _TRANSIENT_ERROR_MARKERS = (
         "429",
         "rate limit",
@@ -92,6 +92,28 @@ class LLMProvider(ABC):
         "connection",
         "server error",
         "temporarily unavailable",
+        # Network-level errors
+        "getaddrinfo",
+        "name or service not known",
+        "connect",
+        "connection reset",
+        "connection refused",
+        "broken pipe",
+        "eof",
+        "ssl",
+        "certificate",
+        "dns",
+        "network",
+        "unreachable",
+        # Provider-specific
+        "service unavailable",
+        "internal server",
+        "bad gateway",
+        "gateway timeout",
+        "request timeout",
+        "too many requests",
+        "capacity",
+        "quota",
     )
 
     _SENTINEL = object()

@@ -34,6 +34,7 @@ class AgentRunSpec:
     max_iterations_message: str | None = None
     concurrent_tools: bool = False
     fail_on_tool_error: bool = False
+    max_llm_errors: int = 3
 
 
 @dataclass(slots=True)
@@ -64,6 +65,7 @@ class AgentRunner:
         error: str | None = None
         stop_reason = "completed"
         tool_events: list[dict[str, str]] = []
+        consecutive_llm_errors = 0
 
         for iteration in range(spec.max_iterations):
             context = AgentHookContext(iteration=iteration, messages=messages)
@@ -132,6 +134,7 @@ class AgentRunner:
                         "name": tool_call.name,
                         "content": result,
                     })
+                consecutive_llm_errors = 0
                 await hook.after_iteration(context)
                 continue
 
@@ -140,15 +143,32 @@ class AgentRunner:
 
             clean = hook.finalize_content(context, response.content)
             if response.finish_reason == "error":
-                final_content = clean or spec.error_message or _DEFAULT_ERROR_MESSAGE
-                stop_reason = "error"
-                error = final_content
-                context.final_content = final_content
-                context.error = error
-                context.stop_reason = stop_reason
-                await hook.after_iteration(context)
-                break
+                consecutive_llm_errors += 1
+                err_detail = clean or _DEFAULT_ERROR_MESSAGE
+                error = err_detail
 
+                if consecutive_llm_errors >= spec.max_llm_errors:
+                    final_content = spec.error_message or _DEFAULT_ERROR_MESSAGE
+                    stop_reason = "error"
+                    context.final_content = final_content
+                    context.error = error
+                    context.stop_reason = stop_reason
+                    await hook.after_iteration(context)
+                    break
+
+                # Inject the error as a user message so the LLM can adjust and retry.
+                recovery_msg = (
+                    f"[System: The previous AI call failed with error: {err_detail}. "
+                    f"This is attempt {consecutive_llm_errors} of {spec.max_llm_errors}. "
+                    "Please try a different approach or simplify your response.]"
+                )
+                messages.append({"role": "user", "content": recovery_msg})
+                context.error = error
+                context.stop_reason = "error_recovery"
+                await hook.after_iteration(context)
+                continue
+
+            consecutive_llm_errors = 0
             messages.append(build_assistant_message(
                 clean,
                 reasoning_content=response.reasoning_content,

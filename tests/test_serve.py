@@ -695,3 +695,125 @@ class TestSaveConfigProviderStub:
         data = json.loads(dest.read_text())
         assert "providers" in data
         assert "anthropic" in data["providers"]
+
+
+# ---------------------------------------------------------------------------
+# AgentRunner LLM-error recovery tests
+# ---------------------------------------------------------------------------
+
+class TestAgentRunnerErrorRecovery:
+    """AgentRunner should recover from LLM errors instead of terminating."""
+
+    def _make_registry(self):
+        from nanobot_cli.agent.tools.registry import ToolRegistry
+        return ToolRegistry()
+
+    def _make_spec(self, responses, *, max_llm_errors=3, max_iterations=10):
+        from unittest.mock import AsyncMock
+        from nanobot_cli.agent.runner import AgentRunSpec, AgentRunner
+        from nanobot_cli.providers.base import LLMProvider, LLMResponse
+
+        class MockProvider(LLMProvider):
+            def __init__(self, resps):
+                super().__init__()
+                self._resps = list(resps)
+                self._idx = 0
+
+            async def chat(self, **kw):
+                r = self._resps[self._idx]
+                self._idx = min(self._idx + 1, len(self._resps) - 1)
+                return r
+
+            def get_default_model(self): return "mock"
+
+            async def chat_with_retry(self, **kw):
+                return await self.chat(**kw)
+
+            async def chat_stream_with_retry(self, **kw):
+                return await self.chat(**kw)
+
+        provider = MockProvider(responses)
+        runner = AgentRunner(provider)
+        spec = AgentRunSpec(
+            initial_messages=[{"role": "user", "content": "Hi"}],
+            tools=self._make_registry(),
+            model="mock",
+            max_iterations=max_iterations,
+            max_llm_errors=max_llm_errors,
+        )
+        return runner, spec
+
+    @pytest.mark.asyncio
+    async def test_single_error_then_success_continues(self):
+        """One LLM error followed by a good response → task completes."""
+        from nanobot_cli.providers.base import LLMResponse
+
+        error_resp = LLMResponse(content="Error: overloaded", finish_reason="error")
+        ok_resp = LLMResponse(content="Done!", finish_reason="stop")
+
+        runner, spec = self._make_spec([error_resp, ok_resp])
+        result = await runner.run(spec)
+
+        assert result.stop_reason == "completed"
+        assert result.final_content == "Done!"
+        assert result.error is not None  # error was recorded
+
+    @pytest.mark.asyncio
+    async def test_errors_up_to_limit_then_terminates(self):
+        """max_llm_errors consecutive errors → stop_reason='error'."""
+        from nanobot_cli.providers.base import LLMResponse
+
+        error_resp = LLMResponse(content="Error: 503", finish_reason="error")
+
+        runner, spec = self._make_spec([error_resp] * 5, max_llm_errors=3)
+        result = await runner.run(spec)
+
+        assert result.stop_reason == "error"
+
+    @pytest.mark.asyncio
+    async def test_error_counter_resets_after_success(self):
+        """Error counter resets on a successful call; a later error gets a fresh budget."""
+        from nanobot_cli.providers.base import LLMResponse, ToolCallRequest
+
+        # error → ok (with tool) → error → ok (final)
+        tc = ToolCallRequest(id="1", name="nonexistent_tool", arguments={})
+        error1 = LLMResponse(content="Error: timeout", finish_reason="error")
+        with_tool = LLMResponse(content=None, tool_calls=[tc], finish_reason="tool_calls")
+        error2 = LLMResponse(content="Error: timeout", finish_reason="error")
+        final_ok = LLMResponse(content="All done", finish_reason="stop")
+
+        runner, spec = self._make_spec(
+            [error1, with_tool, error2, final_ok],
+            max_llm_errors=2,
+            max_iterations=20,
+        )
+        result = await runner.run(spec)
+
+        assert result.stop_reason == "completed"
+        assert result.final_content == "All done"
+
+    @pytest.mark.asyncio
+    async def test_recovery_message_injected_into_messages(self):
+        """After an LLM error the messages list must contain a recovery user message."""
+        from nanobot_cli.providers.base import LLMResponse
+
+        error_resp = LLMResponse(content="Error: rate limit", finish_reason="error")
+        ok_resp = LLMResponse(content="Recovered!", finish_reason="stop")
+
+        runner, spec = self._make_spec([error_resp, ok_resp])
+        result = await runner.run(spec)
+
+        # Find the recovery injection in messages
+        recovery_msgs = [
+            m for m in result.messages
+            if m.get("role") == "user" and "[System:" in (m.get("content") or "")
+        ]
+        assert recovery_msgs, "Recovery message should be injected into message history"
+
+    def test_transient_error_markers_include_network_errors(self):
+        """Extended _TRANSIENT_ERROR_MARKERS should cover common network errors."""
+        from nanobot_cli.providers.base import LLMProvider
+
+        for keyword in ("getaddrinfo", "connection reset", "ssl", "dns", "quota", "eof"):
+            assert LLMProvider._is_transient_error(f"Error calling LLM: {keyword} failed"), \
+                f"'{keyword}' should be recognised as transient"
