@@ -819,3 +819,87 @@ class TestAgentRunnerErrorRecovery:
         for keyword in ("getaddrinfo", "connection reset", "ssl", "dns", "quota", "eof"):
             assert LLMProvider._is_transient_error(f"Error calling LLM: {keyword} failed"), \
                 f"'{keyword}' should be recognised as transient"
+
+
+# ===========================================================================
+# H. WebSocket /ws/{session_id}
+# ===========================================================================
+
+class TestWebSocket:
+    """WebSocket endpoint — connection, auth, and bridge tests.
+
+    These tests use starlette.testclient.TestClient (sync) because httpx
+    does not support the WebSocket protocol.
+    """
+
+    def test_ws_connects_successfully(self, app):
+        """WebSocket endpoint accepts connections when no API key is required."""
+        from starlette.testclient import TestClient
+
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws/my-session"):
+                pass  # clean connect/disconnect is sufficient
+
+    def test_ws_rejects_wrong_api_key(self, mock_agent_loop, mock_session_manager):
+        """Connection is closed with code 4001 when an incorrect API key is given."""
+        from starlette.testclient import TestClient
+        from nanobot_cli.api.server import create_app
+        from nanobot_cli.config.schema import ApiConfig
+
+        auth_app = create_app(
+            mock_agent_loop,
+            mock_session_manager,
+            api_config=ApiConfig(api_key="secret"),
+        )
+        with TestClient(auth_app) as client:
+            with pytest.raises(Exception):
+                with client.websocket_connect("/ws/my-session?api_key=wrong") as ws:
+                    ws.receive_text()
+
+    def test_ws_accepts_correct_api_key(self, mock_agent_loop, mock_session_manager):
+        """Connection succeeds when the correct API key is provided."""
+        from starlette.testclient import TestClient
+        from nanobot_cli.api.server import create_app
+        from nanobot_cli.config.schema import ApiConfig
+
+        auth_app = create_app(
+            mock_agent_loop,
+            mock_session_manager,
+            api_config=ApiConfig(api_key="secret"),
+        )
+        with TestClient(auth_app) as client:
+            with client.websocket_connect("/ws/my-session?api_key=secret"):
+                pass  # clean connect/disconnect confirms acceptance
+
+    def test_ws_no_auth_when_key_empty(self, app):
+        """No API key needed when server api_key is empty (default)."""
+        from starlette.testclient import TestClient
+
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws/open-session?channel=api"):
+                pass
+
+    def test_ws_bridge_delivers_subagent_result(self, mock_agent_loop, mock_session_manager):
+        """Outbound bus messages are broadcast as subagent_result events over WebSocket."""
+        from starlette.testclient import TestClient
+        from nanobot_cli.api.server import create_app
+        from nanobot_cli.bus.events import OutboundMessage
+
+        bus = mock_agent_loop.bus
+        bridge_app = create_app(mock_agent_loop, mock_session_manager, bus=bus)
+
+        with TestClient(bridge_app) as client:
+            with client.websocket_connect("/ws/sess1?channel=api") as ws:
+                # Publish into the bus inside the app's event loop via the portal.
+                client.portal.call(
+                    bus.publish_outbound,
+                    OutboundMessage(
+                        channel="api",
+                        chat_id="sess1",
+                        content="Result from subagent",
+                    ),
+                )
+                data = ws.receive_json()
+                assert data["type"] == "subagent_result"
+                assert data["session_id"] == "sess1"
+                assert data["content"] == "Result from subagent"

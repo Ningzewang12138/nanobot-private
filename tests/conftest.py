@@ -70,8 +70,12 @@ def _default_outbound(**overrides: Any) -> OutboundMessage:
 
 @pytest.fixture()
 def mock_agent_loop() -> AsyncMock:
+    from nanobot_cli.bus.queue import MessageBus
     loop = AsyncMock()
     loop.process_direct = AsyncMock(return_value=_default_outbound())
+    # Use a real MessageBus so the WS bridge task can properly await messages
+    # instead of spinning on an AsyncMock coroutine.
+    loop.bus = MessageBus()
     return loop
 
 
