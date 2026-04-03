@@ -507,12 +507,23 @@ async function sendMessage() {
         } else if (event.type === 'done') {
           hideThinking();
           if (!bubble && event.response) {
+            // No streaming occurred — render the final response directly.
             bubble = addMessage('assistant', event.response);
-          } else if (bubble && event.response) {
-            bubble.innerHTML = marked.parse(event.response);
-            bubble.querySelectorAll('pre code').forEach(el => hljs.highlightElement(el));
-          } else if (!bubble) {
-            // No streamed content and no final response — show empty reply
+          } else if (bubble) {
+            // Streaming occurred: re-render from the accumulated buffer so that
+            // content from all LLM segments (across tool calls) is preserved.
+            // Do NOT replace with event.response, which is only the last segment.
+            if (buffer) {
+              bubble.innerHTML = marked.parse(buffer);
+              bubble.querySelectorAll('pre code').forEach(el => {
+                if (!el.dataset.highlighted) {
+                  hljs.highlightElement(el);
+                  el.dataset.highlighted = 'true';
+                }
+              });
+            }
+          } else {
+            // No streamed content and no final response — show empty reply.
             bubble = addMessage('assistant', '*(empty response)*');
           }
           // Show usage
