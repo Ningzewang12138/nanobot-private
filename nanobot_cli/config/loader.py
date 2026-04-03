@@ -68,6 +68,24 @@ def load_config(config_path: Path | None = None) -> Config:
     return Config()
 
 
+def _stub_provider_key(model: str) -> str:
+    """Return the camelCase config key for a placeholder provider stub.
+
+    Derives the provider from the model prefix (e.g. "anthropic/claude-..." →
+    "anthropic").  Falls back to "anthropic" for unrecognised models.
+    """
+    from pydantic.alias_generators import to_camel
+
+    from nanobot_cli.providers.registry import PROVIDERS
+
+    if "/" in model:
+        prefix = model.split("/", 1)[0].lower().replace("-", "_")
+        for spec in PROVIDERS:
+            if spec.name == prefix and not spec.is_oauth and not spec.is_local:
+                return to_camel(spec.name)
+    return "anthropic"
+
+
 def save_config(config: Config, config_path: Path | None = None) -> None:
     """
     Save configuration to file.
@@ -92,7 +110,10 @@ def save_config(config: Config, config_path: Path | None = None) -> None:
         if configured:
             data["providers"] = configured
         else:
-            del data["providers"]
+            # No providers are configured yet.  Keep a single stub entry so
+            # the user can see exactly where to paste their API key.
+            stub = _stub_provider_key(config.agents.defaults.model)
+            data["providers"] = {stub: {"apiKey": ""}}
 
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)

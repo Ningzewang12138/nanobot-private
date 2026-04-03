@@ -627,3 +627,71 @@ class TestEdgeCases:
         )
         assert r.status_code == 200
         assert r.json()["response"] == "Hello from agent"
+
+
+# ---------------------------------------------------------------------------
+# save_config provider-stub tests
+# ---------------------------------------------------------------------------
+
+class TestSaveConfigProviderStub:
+    """save_config should always leave a visible providers entry in the file."""
+
+    def test_fresh_config_keeps_anthropic_stub(self, tmp_path):
+        """Default model is anthropic/* → stub should be anthropic."""
+        from nanobot_cli.config.loader import save_config
+        from nanobot_cli.config.schema import Config
+
+        cfg = Config()
+        dest = tmp_path / "config.json"
+        save_config(cfg, dest)
+
+        data = json.loads(dest.read_text())
+        assert "providers" in data, "providers node must be present"
+        assert "anthropic" in data["providers"]
+        assert data["providers"]["anthropic"]["apiKey"] == ""
+
+    def test_fresh_config_deepseek_model_keeps_deepseek_stub(self, tmp_path):
+        """Model prefix 'deepseek/' → stub should be deepseek."""
+        from nanobot_cli.config.loader import save_config
+        from nanobot_cli.config.schema import Config
+
+        cfg = Config()
+        cfg.agents.defaults.model = "deepseek/deepseek-chat"
+        dest = tmp_path / "config.json"
+        save_config(cfg, dest)
+
+        data = json.loads(dest.read_text())
+        assert "providers" in data
+        assert "deepseek" in data["providers"]
+        assert data["providers"]["deepseek"]["apiKey"] == ""
+
+    def test_configured_provider_kept_empty_ones_stripped(self, tmp_path):
+        """Configured provider survives; empty siblings are still stripped."""
+        from nanobot_cli.config.loader import save_config
+        from nanobot_cli.config.schema import Config
+
+        cfg = Config()
+        cfg.providers.openrouter.api_key = "sk-or-abc"
+        dest = tmp_path / "config.json"
+        save_config(cfg, dest)
+
+        data = json.loads(dest.read_text())
+        assert "providers" in data
+        assert "openrouter" in data["providers"]
+        assert data["providers"]["openrouter"]["apiKey"] == "sk-or-abc"
+        # Stub must NOT be injected when real providers exist
+        assert len(data["providers"]) == 1
+
+    def test_unknown_model_prefix_falls_back_to_anthropic(self, tmp_path):
+        """Unrecognised model prefix → fall back to anthropic stub."""
+        from nanobot_cli.config.loader import save_config
+        from nanobot_cli.config.schema import Config
+
+        cfg = Config()
+        cfg.agents.defaults.model = "unknown-vendor/some-model"
+        dest = tmp_path / "config.json"
+        save_config(cfg, dest)
+
+        data = json.loads(dest.read_text())
+        assert "providers" in data
+        assert "anthropic" in data["providers"]
