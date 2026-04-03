@@ -903,3 +903,165 @@ class TestWebSocket:
                 assert data["type"] == "subagent_result"
                 assert data["session_id"] == "sess1"
                 assert data["content"] == "Result from subagent"
+
+
+# ===========================================================================
+# I. AgentRunner — length-truncation recovery and in-loop compaction
+# ===========================================================================
+
+class TestAgentRunnerLengthRecovery:
+    """AgentRunner should recover from finish_reason='length' truncations."""
+
+    def _make_spec(self, responses, *, max_length_recoveries=3, max_iterations=20,
+                   context_window_tokens=0):
+        from nanobot_cli.agent.runner import AgentRunSpec, AgentRunner
+        from nanobot_cli.agent.tools.registry import ToolRegistry
+        from nanobot_cli.providers.base import LLMProvider
+
+        class MockProvider(LLMProvider):
+            def __init__(self, resps):
+                super().__init__()
+                self._resps = list(resps)
+                self._idx = 0
+
+            async def chat(self, **kw):
+                r = self._resps[self._idx]
+                self._idx = min(self._idx + 1, len(self._resps) - 1)
+                return r
+
+            def get_default_model(self): return "mock"
+
+            async def chat_with_retry(self, **kw):
+                return await self.chat(**kw)
+
+            async def chat_stream_with_retry(self, **kw):
+                return await self.chat(**kw)
+
+        provider = MockProvider(responses)
+        runner = AgentRunner(provider)
+        spec = AgentRunSpec(
+            initial_messages=[{"role": "user", "content": "Write a long essay"}],
+            tools=ToolRegistry(),
+            model="mock",
+            max_iterations=max_iterations,
+            max_length_recoveries=max_length_recoveries,
+            context_window_tokens=context_window_tokens,
+        )
+        return runner, spec
+
+    @pytest.mark.asyncio
+    async def test_length_truncation_continues_to_completion(self):
+        """One 'length' truncation followed by a normal stop → task completes."""
+        from nanobot_cli.providers.base import LLMResponse
+
+        truncated = LLMResponse(content="Here is part one...", finish_reason="length")
+        final = LLMResponse(content="...and here is the end.", finish_reason="stop")
+
+        runner, spec = self._make_spec([truncated, final])
+        result = await runner.run(spec)
+
+        assert result.stop_reason == "completed"
+        # The continuation injection must appear in the message history.
+        user_msgs = [m for m in result.messages if m.get("role") == "user"]
+        assert any("cut off" in (m.get("content") or "") for m in user_msgs), (
+            "Expected a length-recovery injection in messages"
+        )
+
+    @pytest.mark.asyncio
+    async def test_length_truncation_repeated_to_limit(self):
+        """max_length_recoveries+1 'length' responses → stop_reason='length'."""
+        from nanobot_cli.providers.base import LLMResponse
+
+        truncated = LLMResponse(content="partial...", finish_reason="length")
+
+        runner, spec = self._make_spec([truncated] * 10, max_length_recoveries=3)
+        result = await runner.run(spec)
+
+        assert result.stop_reason == "length"
+
+    @pytest.mark.asyncio
+    async def test_length_counter_resets_on_normal_stop(self):
+        """A normal stop resets the length counter; subsequent truncation gets a fresh budget."""
+        from nanobot_cli.providers.base import LLMResponse, ToolCallRequest
+
+        tc = ToolCallRequest(id="t1", name="nonexistent_tool", arguments={})
+        # Tool call round (resets counters), then truncation, then final stop.
+        tool_resp = LLMResponse(content=None, tool_calls=[tc], finish_reason="tool_calls")
+        truncated = LLMResponse(content="cut...", finish_reason="length")
+        final = LLMResponse(content="done", finish_reason="stop")
+
+        runner, spec = self._make_spec([tool_resp, truncated, final], max_length_recoveries=1)
+        result = await runner.run(spec)
+
+        assert result.stop_reason == "completed"
+        assert result.final_content == "done"
+
+    @pytest.mark.asyncio
+    async def test_maybe_compact_messages_truncates_old_tool_results(self):
+        """_maybe_compact_messages replaces old tool results with placeholders."""
+        from nanobot_cli.agent.runner import AgentRunner
+        from nanobot_cli.providers.base import LLMProvider
+
+        class _P(LLMProvider):
+            async def chat(self, **kw): ...
+            def get_default_model(self): return "mock"
+
+        runner = AgentRunner(_P())
+
+        long_content = "x" * 500
+        msgs = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "hi"},
+            # Round 1 (old)
+            {"role": "assistant", "tool_calls": [{"id": "1"}], "content": ""},
+            {"role": "tool", "tool_call_id": "1", "name": "t", "content": long_content},
+            # Round 2 (old)
+            {"role": "assistant", "tool_calls": [{"id": "2"}], "content": ""},
+            {"role": "tool", "tool_call_id": "2", "name": "t", "content": long_content},
+            # Round 3 (old)
+            {"role": "assistant", "tool_calls": [{"id": "3"}], "content": ""},
+            {"role": "tool", "tool_call_id": "3", "name": "t", "content": long_content},
+            # Round 4 (recent — kept intact)
+            {"role": "assistant", "tool_calls": [{"id": "4"}], "content": ""},
+            {"role": "tool", "tool_call_id": "4", "name": "t", "content": long_content},
+            # Round 5 (recent — kept intact)
+            {"role": "assistant", "tool_calls": [{"id": "5"}], "content": ""},
+            {"role": "tool", "tool_call_id": "5", "name": "t", "content": long_content},
+            # Round 6 (recent — kept intact)
+            {"role": "assistant", "tool_calls": [{"id": "6"}], "content": ""},
+            {"role": "tool", "tool_call_id": "6", "name": "t", "content": long_content},
+        ]
+        # Use a tiny context window to force compaction.
+        compacted = runner._maybe_compact_messages(msgs, context_window_tokens=100)
+
+        # Old rounds (1-3) should be compacted.
+        tool_msgs = [m for m in compacted if m.get("role") == "tool"]
+        old_tool_msgs = tool_msgs[:3]
+        recent_tool_msgs = tool_msgs[3:]
+
+        assert all("compacted" in (m.get("content") or "") for m in old_tool_msgs), (
+            "Old tool results should be replaced with compaction placeholders"
+        )
+        assert all(m.get("content") == long_content for m in recent_tool_msgs), (
+            "Recent tool results must be preserved intact"
+        )
+
+    @pytest.mark.asyncio
+    async def test_maybe_compact_messages_skips_when_below_threshold(self):
+        """No compaction when token count is below the threshold."""
+        from nanobot_cli.agent.runner import AgentRunner
+        from nanobot_cli.providers.base import LLMProvider
+
+        class _P(LLMProvider):
+            async def chat(self, **kw): ...
+            def get_default_model(self): return "mock"
+
+        runner = AgentRunner(_P())
+        msgs = [
+            {"role": "user", "content": "short message"},
+            {"role": "assistant", "tool_calls": [{"id": "1"}], "content": ""},
+            {"role": "tool", "tool_call_id": "1", "name": "t", "content": "tiny result"},
+        ]
+        # Huge context window — threshold should never be hit.
+        result = runner._maybe_compact_messages(msgs, context_window_tokens=10_000_000)
+        assert result is msgs, "Should return the same list object when no compaction needed"

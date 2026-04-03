@@ -58,6 +58,7 @@ class AgentLoop:
         workspace: Path,
         model: str | None = None,
         max_iterations: int = 40,
+        max_auto_continuations: int = 2,
         context_window_tokens: int = 65_536,
         web_search_config: WebSearchConfig | None = None,
         web_proxy: str | None = None,
@@ -75,6 +76,7 @@ class AgentLoop:
         self.workspace = workspace
         self.model = model or provider.get_default_model()
         self.max_iterations = max_iterations
+        self._max_auto_continuations = max_auto_continuations
         self.context_window_tokens = context_window_tokens
         self.web_search_config = web_search_config or WebSearchConfig()
         self.web_proxy = web_proxy
@@ -255,21 +257,55 @@ class AgentLoop:
             def finalize_content(self, context: AgentHookContext, content: str | None) -> str | None:
                 return agent._strip_think(content)
 
-        result = await self.runner.run(AgentRunSpec(
-            initial_messages=initial_messages,
-            tools=self.tools,
-            model=self.model,
-            max_iterations=self.max_iterations,
-            hook=_LoopHook(),
-            error_message="Sorry, I encountered an error calling the AI model.",
-            concurrent_tools=True,
-        ))
-        self._last_usage = result.usage
-        if result.stop_reason == "max_iterations":
+        # Fix 2: auto-continuation loop.  When max_iterations is reached we
+        # inject a "please continue" user message and re-run up to
+        # _max_auto_continuations times before giving up.
+        all_tools_used: list[str] = []
+        current_messages = initial_messages
+
+        for continuation in range(1 + self._max_auto_continuations):
+            result = await self.runner.run(AgentRunSpec(
+                initial_messages=current_messages,
+                tools=self.tools,
+                model=self.model,
+                max_iterations=self.max_iterations,
+                hook=_LoopHook(),
+                error_message="Sorry, I encountered an error calling the AI model.",
+                concurrent_tools=True,
+                context_window_tokens=self.context_window_tokens,
+            ))
+            all_tools_used.extend(result.tools_used)
+            self._last_usage = result.usage
+
+            if result.stop_reason != "max_iterations":
+                break
+
             logger.warning("Max iterations ({}) reached", self.max_iterations)
-        elif result.stop_reason == "error":
+            if continuation >= self._max_auto_continuations:
+                logger.warning(
+                    "Auto-continuation limit ({}) exhausted",
+                    self._max_auto_continuations,
+                )
+                break
+
+            logger.info(
+                "Auto-continuing after max_iterations ({}/{})",
+                continuation + 1,
+                self._max_auto_continuations,
+            )
+            current_messages = result.messages + [
+                {
+                    "role": "user",
+                    "content": (
+                        "[System: The previous execution reached its iteration limit. "
+                        "Please continue the task from where you left off.]"
+                    ),
+                }
+            ]
+
+        if result.stop_reason == "error":
             logger.error("LLM returned error: {}", (result.final_content or "")[:200])
-        return result.final_content, result.tools_used, result.messages
+        return result.final_content, all_tools_used, result.messages
 
     async def run(self) -> None:
         """Run the agent loop, dispatching messages as tasks to stay responsive to /stop."""
