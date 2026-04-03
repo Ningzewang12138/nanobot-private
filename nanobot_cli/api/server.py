@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -109,10 +110,27 @@ def create_app(agent_loop, session_manager, api_config=None) -> FastAPI:
 
     cfg = api_config or ApiConfig()
 
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        # Start the agent bus loop so that subagent system messages are
+        # consumed and processed (session history updated) even after the
+        # original SSE connection has closed.
+        loop_task = asyncio.create_task(agent_loop.run())
+        try:
+            yield
+        finally:
+            agent_loop.stop()
+            loop_task.cancel()
+            try:
+                await loop_task
+            except (asyncio.CancelledError, Exception):
+                pass
+
     app = FastAPI(
         title="nanobot-cli API",
         version=__version__,
         description="REST API for the nanobot-cli agent",
+        lifespan=lifespan,
     )
 
     # CORS — must be added before routes for consistent handling.
