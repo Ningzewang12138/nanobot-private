@@ -190,16 +190,14 @@ class Config(BaseSettings):
         return p.api_key if p else None
 
     def get_api_base(self, model: str | None = None) -> str | None:
-        """Get API base URL for the given model (F31: deferred import)."""
+        """Get API base URL for the given model (F31: delegates to resolver)."""
         p, name = self._match_provider(model)
         if p and p.api_base:
             return p.api_base
         if name:
-            from nanobot_cli.providers.registry import find_by_name
+            from nanobot_cli.providers.resolver import get_default_api_base
 
-            spec = find_by_name(name)
-            if spec and (spec.is_gateway or spec.is_local) and spec.default_api_base:
-                return spec.default_api_base
+            return get_default_api_base(name)
         return None
 
     model_config = ConfigDict(env_prefix="NANOBOT_CLI_", env_nested_delimiter="__")

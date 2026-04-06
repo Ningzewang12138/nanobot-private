@@ -68,3 +68,13 @@ def match_provider(
         if p and p.api_key:
             return p, spec.name
     return None, None
+
+
+def get_default_api_base(provider_name: str) -> str | None:
+    """Return the default API base URL for a provider, if applicable."""
+    from nanobot_cli.providers.registry import find_by_name
+
+    spec = find_by_name(provider_name)
+    if spec and (spec.is_gateway or spec.is_local) and spec.default_api_base:
+        return spec.default_api_base
+    return None

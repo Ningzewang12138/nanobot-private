@@ -28,3 +28,7 @@ class ProviderError(NanobotError):
 
 class ConfigError(NanobotError):
     """Configuration is missing or invalid."""
+
+
+class ProviderConfigError(ConfigError):
+    """Provider configuration is invalid or missing required fields."""

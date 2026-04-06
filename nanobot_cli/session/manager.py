@@ -61,8 +61,10 @@ class Session:
                 tid = msg.get("tool_call_id")
                 if tid and str(tid) not in declared:
                     start = i + 1
+                    # Rebuild declared set from assistant messages after new start
+                    # so subsequent tool results can match their tool_calls.
                     declared.clear()
-                    for prev in messages[start:i + 1]:
+                    for prev in messages[start:]:
                         if prev.get("role") == "assistant":
                             for tc in prev.get("tool_calls") or []:
                                 if isinstance(tc, dict) and tc.get("id"):

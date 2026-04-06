@@ -248,8 +248,15 @@ class CronService:
         self._timer_task = asyncio.create_task(tick())
 
     async def _on_timer(self) -> None:
-        """Handle timer tick - run due jobs."""
-        await asyncio.to_thread(self._load_store)
+        """Handle timer tick - run due jobs.
+
+        Note: _load_store/_save_store run on the event loop thread (not
+        offloaded to asyncio.to_thread) because public API methods call them
+        synchronously. Running them in a background thread would race on
+        self._store. The file I/O is small (a single JSON file) so blocking
+        is negligible.
+        """
+        self._load_store()
         if not self._store:
             return
 
@@ -262,7 +269,7 @@ class CronService:
         if due_jobs:
             await asyncio.gather(*(self._execute_job(job) for job in due_jobs))
 
-        await asyncio.to_thread(self._save_store)
+        self._save_store()
         self._arm_timer()
 
     async def _execute_job(self, job: CronJob) -> None:

@@ -326,7 +326,8 @@ def onboard(
 
 def _make_provider(config: Config):
     """Create the appropriate LLM provider from config (F22: delegates to factory)."""
-    from nanobot_cli.providers.factory import ProviderConfigError, create_provider
+    from nanobot_cli.errors import ProviderConfigError
+    from nanobot_cli.providers.factory import create_provider
 
     try:
         return create_provider(config)

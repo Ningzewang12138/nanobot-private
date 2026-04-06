@@ -3,11 +3,8 @@
 from __future__ import annotations
 
 from nanobot_cli.config.schema import Config
+from nanobot_cli.errors import ProviderConfigError
 from nanobot_cli.providers.base import GenerationSettings, LLMProvider
-
-
-class ProviderConfigError(Exception):
-    """Raised when provider configuration is invalid."""
 
 
 def create_provider(config: Config) -> LLMProvider:
