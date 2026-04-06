@@ -11,6 +11,11 @@ class MessageBus:
 
     Channels push messages to the inbound queue, and the agent processes
     them and pushes responses to the outbound queue.
+
+    Note: Each queue has a single consumer. ``asyncio.Queue.get()`` delivers
+    each item to exactly one caller. If multi-consumer fanout is needed in
+    the future, switch to a broadcast/pub-sub pattern with per-subscriber
+    queues.
     """
 
     def __init__(self):

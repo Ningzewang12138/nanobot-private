@@ -108,10 +108,8 @@ class AgentRunner:
                 response = await self.provider.chat_with_retry(**kwargs)
 
             raw_usage = response.usage or {}
-            usage = {
-                "prompt_tokens": int(raw_usage.get("prompt_tokens", 0) or 0),
-                "completion_tokens": int(raw_usage.get("completion_tokens", 0) or 0),
-            }
+            usage["prompt_tokens"] += int(raw_usage.get("prompt_tokens", 0) or 0)
+            usage["completion_tokens"] += int(raw_usage.get("completion_tokens", 0) or 0)
             context.response = response
             context.usage = usage
             context.tool_calls = list(response.tool_calls)

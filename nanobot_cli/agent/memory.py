@@ -82,6 +82,7 @@ class MemoryStore:
         self.memory_file = self.memory_dir / "MEMORY.md"
         self.history_file = self.memory_dir / "HISTORY.md"
         self._consecutive_failures = 0
+        self._last_mtime: float = 0.0
 
     def read_long_term(self) -> str:
         if self.memory_file.exists():
@@ -95,8 +96,20 @@ class MemoryStore:
         with open(self.history_file, "a", encoding="utf-8") as f:
             f.write(entry.rstrip() + "\n\n")
 
+    def has_changed(self) -> bool:
+        """Check if MEMORY.md has been modified since the last read."""
+        try:
+            mtime = self.memory_file.stat().st_mtime if self.memory_file.exists() else 0.0
+        except OSError:
+            mtime = 0.0
+        return mtime != self._last_mtime
+
     def get_memory_context(self) -> str:
         long_term = self.read_long_term()
+        try:
+            self._last_mtime = self.memory_file.stat().st_mtime if self.memory_file.exists() else 0.0
+        except OSError:
+            pass
         return f"## Long-term Memory\n{long_term}" if long_term else ""
 
     @staticmethod

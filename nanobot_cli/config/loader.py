@@ -10,7 +10,9 @@ from loguru import logger
 
 from nanobot_cli.config.schema import Config
 
-# Global variable to store current config path (for multi-instance support)
+# Module-level config path state (F24: documented constraint).
+# Must be set once at startup via set_config_path() before any config is loaded.
+# Not thread-safe; do not modify after the server has started.
 _current_config_path: Path | None = None
 
 

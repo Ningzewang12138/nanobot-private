@@ -51,6 +51,12 @@ class InMemorySessionManager:
             return True
         return False
 
+    def session_exists(self, key: str) -> bool:
+        return key in self._sessions
+
+    def invalidate(self, key: str) -> None:
+        pass  # no-op for in-memory store
+
 
 # ---------------------------------------------------------------------------
 # Fixtures

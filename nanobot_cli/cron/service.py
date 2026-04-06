@@ -80,7 +80,10 @@ class CronService:
     def _load_store(self) -> CronStore:
         """Load jobs from disk. Reloads automatically if file was modified externally."""
         if self._store and self.store_path.exists():
-            mtime = self.store_path.stat().st_mtime
+            try:
+                mtime = self.store_path.stat().st_mtime
+            except OSError:
+                mtime = self._last_mtime
             if mtime != self._last_mtime:
                 logger.info("Cron: jobs.json modified externally, reloading")
                 self._store = None
@@ -246,7 +249,7 @@ class CronService:
 
     async def _on_timer(self) -> None:
         """Handle timer tick - run due jobs."""
-        self._load_store()
+        await asyncio.to_thread(self._load_store)
         if not self._store:
             return
 
@@ -256,10 +259,10 @@ class CronService:
             if j.enabled and j.state.next_run_at_ms and now >= j.state.next_run_at_ms
         ]
 
-        for job in due_jobs:
-            await self._execute_job(job)
+        if due_jobs:
+            await asyncio.gather(*(self._execute_job(job) for job in due_jobs))
 
-        self._save_store()
+        await asyncio.to_thread(self._save_store)
         self._arm_timer()
 
     async def _execute_job(self, job: CronJob) -> None:

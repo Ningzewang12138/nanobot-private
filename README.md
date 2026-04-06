@@ -264,14 +264,27 @@ nanobot_cli/
   command/       Slash command routing (/stop, /new, /help, /status)
   config/        Configuration schema & loader (Pydantic)
   cron/          Scheduled task service
+  errors.py      Structured exception hierarchy
   providers/     LLM providers (Anthropic, OpenAI-compat, Azure, Codex)
   security/      URL validation utilities
-  session/       Conversation history (JSONL persistence)
+  session/       Conversation history (JSONL persistence, atomic writes)
   static/        Web UI (single-file HTML)
   skills/        Built-in agent skills
   templates/     Default workspace templates
   utils/         Helpers (token estimation, text processing)
 ```
+
+### Internal Design
+
+- **Session persistence** uses atomic writes (write-to-temp + rename) to prevent data corruption on crash. Session locks use `WeakValueDictionary` for automatic cleanup.
+- **Async I/O** — session and cron file operations are offloaded via `asyncio.to_thread()` to avoid blocking the event loop.
+- **System prompt caching** — `ContextBuilder` caches the system prompt and invalidates on file mtime changes, avoiding redundant disk reads per message.
+- **Tool factory** — `create_base_tools()` is a shared factory used by both `AgentLoop` and `SubagentManager`, eliminating duplicated tool registration code.
+- **Provider factory** — `providers/factory.py` creates LLM providers from config, decoupled from the CLI layer for reuse in tests and API entry points.
+- **Provider resolver** — `providers/resolver.py` matches models to provider configs, restoring proper dependency direction (providers depend on config, not vice versa).
+- **Error hierarchy** — `errors.py` defines `NanobotError`, `ToolExecutionError`, `ProviderError`, and `ConfigError` for structured error handling.
+- **Command facade** — `AgentLoopFacade` protocol exposes only the public interface needed by command handlers, avoiding direct access to private attributes.
+- **Token usage accumulation** — `AgentRunner` accumulates prompt/completion tokens across all iterations, not just the last one.
 
 ## Security
 

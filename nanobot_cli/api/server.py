@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+import weakref
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -230,10 +231,14 @@ def create_app(agent_loop, session_manager, api_config=None, bus=None) -> FastAP
     # Per-session locks — serialise only within a session, not globally.
     # ------------------------------------------------------------------
 
-    _session_locks: dict[str, asyncio.Lock] = {}
+    _session_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()  # F6
 
     def _get_lock(session_key: str) -> asyncio.Lock:
-        return _session_locks.setdefault(session_key, asyncio.Lock())
+        lock = _session_locks.get(session_key)
+        if lock is None:
+            lock = asyncio.Lock()
+            _session_locks[session_key] = lock
+        return lock
 
     # ------------------------------------------------------------------
     # Helpers
@@ -379,8 +384,7 @@ def create_app(agent_loop, session_manager, api_config=None, bus=None) -> FastAP
     @app.get("/sessions/{session_id}/messages", response_model=list[MessageInfo], dependencies=[Depends(_require_auth)])
     async def get_session_messages(session_id: str, channel: str = "api"):
         key = _session_key(session_id, channel)
-        known_keys = {item.get("key", "") for item in session_manager.list_sessions()}
-        if key not in known_keys:
+        if not session_manager.session_exists(key):  # F16: O(1) check
             raise HTTPException(status_code=404, detail="Session not found")
         session = session_manager.get_or_create(key)
         result = []

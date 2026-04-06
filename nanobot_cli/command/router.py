@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 if TYPE_CHECKING:
+    from nanobot_cli.agent.loop import AgentLoopFacade
     from nanobot_cli.bus.events import InboundMessage, OutboundMessage
     from nanobot_cli.session.manager import Session
 
@@ -21,7 +22,7 @@ class CommandContext:
     key: str
     raw: str
     args: str = ""
-    loop: Any = None
+    loop: AgentLoopFacade | None = None  # F11: typed facade instead of Any
 
 
 class CommandRouter:

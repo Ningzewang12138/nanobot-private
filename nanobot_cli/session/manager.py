@@ -1,11 +1,14 @@
 """Session management for conversation history."""
 
+import asyncio
 import json
+import os
 import shutil
+import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 from loguru import logger
 
@@ -125,6 +128,18 @@ class Session:
         self.updated_at = datetime.now()
 
 
+@runtime_checkable
+class SessionManagerProtocol(Protocol):
+    """Protocol for session management -- allows test doubles to verify the contract."""
+
+    def get_or_create(self, key: str) -> Session: ...
+    def save(self, session: Session) -> None: ...
+    def delete(self, key: str) -> bool: ...
+    def invalidate(self, key: str) -> None: ...
+    def list_sessions(self) -> list[dict[str, Any]]: ...
+    def session_exists(self, key: str) -> bool: ...
+
+
 class SessionManager:
     """
     Manages conversation sessions.
@@ -137,6 +152,8 @@ class SessionManager:
         self.sessions_dir = ensure_dir(self.workspace / "sessions")
         self.legacy_sessions_dir = get_legacy_sessions_dir()
         self._cache: dict[str, Session] = {}
+        self._metadata_cache: dict[str, dict[str, Any]] = {}
+        self._metadata_cache_valid = False
 
     def _get_session_path(self, key: str) -> Path:
         """Get the file path for a session."""
@@ -147,6 +164,10 @@ class SessionManager:
         """Legacy global session path (~/.nanobot-cli/sessions/)."""
         safe_key = safe_filename(key.replace(":", "_"))
         return self.legacy_sessions_dir / f"{safe_key}.jsonl"
+
+    def session_exists(self, key: str) -> bool:
+        """Check if a session exists on disk (O(1) file stat, no I/O scan)."""
+        return self._get_session_path(key).exists()
 
     def get_or_create(self, key: str) -> Session:
         """
@@ -184,55 +205,89 @@ class SessionManager:
             return None
 
         try:
-            messages = []
-            metadata = {}
-            created_at = None
-            last_consolidated = 0
-
-            with open(path, encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-
-                    data = json.loads(line)
-
-                    if data.get("_type") == "metadata":
-                        metadata = data.get("metadata", {})
-                        created_at = datetime.fromisoformat(data["created_at"]) if data.get("created_at") else None
-                        last_consolidated = data.get("last_consolidated", 0)
-                    else:
-                        messages.append(data)
-
-            return Session(
-                key=key,
-                messages=messages,
-                created_at=created_at or datetime.now(),
-                metadata=metadata,
-                last_consolidated=last_consolidated
-            )
+            return self._load_from_path(path, key)
         except Exception as e:
             logger.warning("Failed to load session {}: {}", key, e)
             return None
 
+    @staticmethod
+    def _load_from_path(path: Path, key: str) -> Session:
+        """Parse a JSONL session file (blocking I/O)."""
+        messages: list[dict[str, Any]] = []
+        metadata: dict[str, Any] = {}
+        created_at = None
+        last_consolidated = 0
+
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                data = json.loads(line)
+                if data.get("_type") == "metadata":
+                    metadata = data.get("metadata", {})
+                    created_at = datetime.fromisoformat(data["created_at"]) if data.get("created_at") else None
+                    last_consolidated = data.get("last_consolidated", 0)
+                else:
+                    messages.append(data)
+
+        return Session(
+            key=key,
+            messages=messages,
+            created_at=created_at or datetime.now(),
+            metadata=metadata,
+            last_consolidated=last_consolidated,
+        )
+
+    async def async_load(self, key: str) -> Session | None:
+        """Load a session from disk without blocking the event loop."""
+        path = self._get_session_path(key)
+        if not path.exists():
+            return None
+        try:
+            return await asyncio.to_thread(self._load_from_path, path, key)
+        except Exception as e:
+            logger.warning("Failed to async-load session {}: {}", key, e)
+            return None
+
     def save(self, session: Session) -> None:
-        """Save a session to disk."""
+        """Save a session to disk using atomic write (write-to-tmp + rename)."""
         path = self._get_session_path(session.key)
-
-        with open(path, "w", encoding="utf-8") as f:
-            metadata_line = {
-                "_type": "metadata",
-                "key": session.key,
-                "created_at": session.created_at.isoformat(),
-                "updated_at": session.updated_at.isoformat(),
-                "metadata": session.metadata,
-                "last_consolidated": session.last_consolidated
-            }
-            f.write(json.dumps(metadata_line, ensure_ascii=False) + "\n")
-            for msg in session.messages:
-                f.write(json.dumps(msg, ensure_ascii=False) + "\n")
-
+        self._write_session_atomic(path, session)
         self._cache[session.key] = session
+        self._metadata_cache_valid = False
+
+    async def async_save(self, session: Session) -> None:
+        """Save a session without blocking the event loop."""
+        path = self._get_session_path(session.key)
+        await asyncio.to_thread(self._write_session_atomic, path, session)
+        self._cache[session.key] = session
+        self._metadata_cache_valid = False
+
+    @staticmethod
+    def _write_session_atomic(path: Path, session: Session) -> None:
+        """Write session to a temp file then atomically rename (F4: crash-safe)."""
+        metadata_line = {
+            "_type": "metadata",
+            "key": session.key,
+            "created_at": session.created_at.isoformat(),
+            "updated_at": session.updated_at.isoformat(),
+            "metadata": session.metadata,
+            "last_consolidated": session.last_consolidated,
+        }
+        fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(json.dumps(metadata_line, ensure_ascii=False) + "\n")
+                for msg in session.messages:
+                    f.write(json.dumps(msg, ensure_ascii=False) + "\n")
+            os.replace(tmp, str(path))
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
 
     def delete(self, key: str) -> bool:
         """Delete a session from disk and cache.
@@ -241,6 +296,7 @@ class SessionManager:
             True if a file was removed, False if nothing existed.
         """
         self._cache.pop(key, None)
+        self._metadata_cache_valid = False
         path = self._get_session_path(key)
         if path.exists():
             path.unlink()
@@ -250,33 +306,41 @@ class SessionManager:
     def invalidate(self, key: str) -> None:
         """Remove a session from the in-memory cache."""
         self._cache.pop(key, None)
+        self._metadata_cache_valid = False
 
     def list_sessions(self) -> list[dict[str, Any]]:
         """
-        List all sessions.
+        List all sessions (uses metadata cache to avoid re-reading files).
 
         Returns:
             List of session info dicts.
         """
-        sessions = []
+        if self._metadata_cache_valid and self._metadata_cache:
+            return sorted(
+                self._metadata_cache.values(),
+                key=lambda x: x.get("updated_at", ""),
+                reverse=True,
+            )
 
+        sessions: dict[str, dict[str, Any]] = {}
         for path in self.sessions_dir.glob("*.jsonl"):
             try:
-                # Read just the metadata line
                 with open(path, encoding="utf-8") as f:
                     first_line = f.readline().strip()
                     if first_line:
                         data = json.loads(first_line)
                         if data.get("_type") == "metadata":
                             key = data.get("key") or path.stem.replace("_", ":", 1)
-                            sessions.append({
+                            sessions[key] = {
                                 "key": key,
                                 "created_at": data.get("created_at"),
                                 "updated_at": data.get("updated_at"),
-                                "path": str(path)
-                            })
+                                "path": str(path),
+                            }
             except Exception as exc:
                 logger.warning("Skipped corrupted session file {}: {}", path.name, exc)
                 continue
 
-        return sorted(sessions, key=lambda x: x.get("updated_at", ""), reverse=True)
+        self._metadata_cache = sessions
+        self._metadata_cache_valid = True
+        return sorted(sessions.values(), key=lambda x: x.get("updated_at", ""), reverse=True)

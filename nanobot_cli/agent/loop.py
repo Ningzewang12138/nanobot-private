@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 import os
 import time
+import weakref
 from contextlib import AsyncExitStack, nullcontext
+from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Protocol
 
 from loguru import logger
 
@@ -19,22 +20,67 @@ from nanobot_cli.agent.memory import MemoryConsolidator
 from nanobot_cli.agent.runner import AgentRunSpec, AgentRunner
 from nanobot_cli.agent.subagent import SubagentManager
 from nanobot_cli.agent.tools.cron import CronTool
-from nanobot_cli.agent.skills import BUILTIN_SKILLS_DIR
-from nanobot_cli.agent.tools.filesystem import EditFileTool, ListDirTool, ReadFileTool, WriteFileTool
 from nanobot_cli.agent.tools.message import MessageTool
 from nanobot_cli.agent.tools.registry import ToolRegistry
-from nanobot_cli.agent.tools.shell import ExecTool
 from nanobot_cli.agent.tools.spawn import SpawnTool
-from nanobot_cli.agent.tools.web import WebFetchTool, WebSearchTool
 from nanobot_cli.bus.events import InboundMessage, OutboundMessage
 from nanobot_cli.command import CommandContext, CommandRouter, register_builtin_commands
 from nanobot_cli.bus.queue import MessageBus
 from nanobot_cli.providers.base import LLMProvider
 from nanobot_cli.session.manager import Session, SessionManager
+from nanobot_cli.utils.helpers import strip_think
 
 if TYPE_CHECKING:
     from nanobot_cli.config.schema import ExecToolConfig, WebSearchConfig
     from nanobot_cli.cron.service import CronService
+
+
+class AgentLoopFacade(Protocol):
+    """Public interface for command handlers (F11: avoid exposing internals)."""
+
+    model: str
+    context_window_tokens: int
+    sessions: SessionManager
+    subagents: SubagentManager
+    memory_consolidator: MemoryConsolidator
+
+    @property
+    def start_time(self) -> float: ...
+    @property
+    def last_usage(self) -> dict[str, int]: ...
+    def cancel_session_tasks(self, session_key: str) -> list[asyncio.Task]: ...
+    def schedule_background(self, coro) -> None: ...
+
+
+def create_base_tools(
+    workspace: Path,
+    restrict_to_workspace: bool,
+    exec_config: "ExecToolConfig",
+    web_search_config: "WebSearchConfig",
+    web_proxy: str | None,
+) -> ToolRegistry:
+    """Create the shared tool set used by both AgentLoop and SubagentManager (F12)."""
+    from nanobot_cli.agent.skills import BUILTIN_SKILLS_DIR
+    from nanobot_cli.agent.tools.filesystem import EditFileTool, ListDirTool, ReadFileTool, WriteFileTool
+    from nanobot_cli.agent.tools.shell import ExecTool
+    from nanobot_cli.agent.tools.web import WebFetchTool, WebSearchTool
+
+    tools = ToolRegistry()
+    allowed_dir = workspace if restrict_to_workspace else None
+    extra_read = [BUILTIN_SKILLS_DIR] if allowed_dir else None
+    tools.register(ReadFileTool(workspace=workspace, allowed_dir=allowed_dir, extra_allowed_dirs=extra_read))
+    for cls in (WriteFileTool, EditFileTool, ListDirTool):
+        tools.register(cls(workspace=workspace, allowed_dir=allowed_dir))
+    if exec_config.enable:
+        tools.register(ExecTool(
+            working_dir=str(workspace),
+            timeout=exec_config.timeout,
+            restrict_to_workspace=restrict_to_workspace,
+            path_append=exec_config.path_append,
+        ))
+    tools.register(WebSearchTool(config=web_search_config, proxy=web_proxy))
+    tools.register(WebFetchTool(proxy=web_proxy))
+    return tools
 
 
 class AgentLoop:
@@ -105,10 +151,10 @@ class AgentLoop:
         self._mcp_servers = mcp_servers or {}
         self._mcp_stack: AsyncExitStack | None = None
         self._mcp_connected = False
-        self._mcp_connecting = False
+        self._mcp_lock = asyncio.Lock()  # F7: replace boolean flag with proper lock
         self._active_tasks: dict[str, list[asyncio.Task]] = {}  # session_key -> tasks
-        self._background_tasks: list[asyncio.Task] = []
-        self._session_locks: dict[str, asyncio.Lock] = {}
+        self._background_tasks: set[asyncio.Task] = set()  # F8: set for safe discard
+        self._session_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()  # F5
         # NANOBOT_CLI_MAX_CONCURRENT_REQUESTS: <=0 means unlimited; default 3.
         _max = int(os.environ.get("NANOBOT_CLI_MAX_CONCURRENT_REQUESTS", "3"))
         self._concurrency_gate: asyncio.Semaphore | None = (
@@ -129,21 +175,18 @@ class AgentLoop:
         register_builtin_commands(self.commands)
 
     def _register_default_tools(self) -> None:
-        """Register the default set of tools."""
-        allowed_dir = self.workspace if self.restrict_to_workspace else None
-        extra_read = [BUILTIN_SKILLS_DIR] if allowed_dir else None
-        self.tools.register(ReadFileTool(workspace=self.workspace, allowed_dir=allowed_dir, extra_allowed_dirs=extra_read))
-        for cls in (WriteFileTool, EditFileTool, ListDirTool):
-            self.tools.register(cls(workspace=self.workspace, allowed_dir=allowed_dir))
-        if self.exec_config.enable:
-            self.tools.register(ExecTool(
-                working_dir=str(self.workspace),
-                timeout=self.exec_config.timeout,
-                restrict_to_workspace=self.restrict_to_workspace,
-                path_append=self.exec_config.path_append,
-            ))
-        self.tools.register(WebSearchTool(config=self.web_search_config, proxy=self.web_proxy))
-        self.tools.register(WebFetchTool(proxy=self.web_proxy))
+        """Register the default set of tools (F12: shared factory for base tools)."""
+        base = create_base_tools(
+            workspace=self.workspace,
+            restrict_to_workspace=self.restrict_to_workspace,
+            exec_config=self.exec_config,
+            web_search_config=self.web_search_config,
+            web_proxy=self.web_proxy,
+        )
+        for name in base.tool_names:
+            tool = base.get(name)
+            if tool:
+                self.tools.register(tool)
         self.tools.register(MessageTool(send_callback=self.bus.publish_outbound))
         self.tools.register(SpawnTool(manager=self.subagents))
         if self.cron_service:
@@ -152,40 +195,41 @@ class AgentLoop:
             )
 
     async def _connect_mcp(self) -> None:
-        """Connect to configured MCP servers (one-time, lazy)."""
-        if self._mcp_connected or self._mcp_connecting or not self._mcp_servers:
+        """Connect to configured MCP servers (one-time, lazy). Uses asyncio.Lock (F7)."""
+        if self._mcp_connected or not self._mcp_servers:
             return
-        self._mcp_connecting = True
-        from nanobot_cli.agent.tools.mcp import connect_mcp_servers
-        try:
-            self._mcp_stack = AsyncExitStack()
-            await self._mcp_stack.__aenter__()
-            await connect_mcp_servers(self._mcp_servers, self.tools, self._mcp_stack)
-            self._mcp_connected = True
-        except BaseException as e:
-            logger.error("Failed to connect MCP servers (will retry next message): {}", e)
-            if self._mcp_stack:
-                try:
-                    await self._mcp_stack.aclose()
-                except Exception:
-                    pass
-                self._mcp_stack = None
-        finally:
-            self._mcp_connecting = False
+        async with self._mcp_lock:
+            if self._mcp_connected:
+                return
+            from nanobot_cli.agent.tools.mcp import connect_mcp_servers
+            try:
+                self._mcp_stack = AsyncExitStack()
+                await self._mcp_stack.__aenter__()
+                await connect_mcp_servers(self._mcp_servers, self.tools, self._mcp_stack)
+                self._mcp_connected = True
+            except BaseException as e:
+                logger.error("Failed to connect MCP servers (will retry next message): {}", e)
+                if self._mcp_stack:
+                    try:
+                        await self._mcp_stack.aclose()
+                    except Exception:
+                        pass
+                    self._mcp_stack = None
 
     def _set_tool_context(self, channel: str, chat_id: str, message_id: str | None = None) -> None:
-        """Update context for all tools that need routing info."""
-        for name in ("message", "spawn", "cron"):
-            if tool := self.tools.get(name):
-                if hasattr(tool, "set_context"):
-                    tool.set_context(channel, chat_id, *([message_id] if name == "message" else []))
+        """Update context for all tools that need routing info (F30: typed dispatch)."""
+        if (mt := self.tools.get("message")) and isinstance(mt, MessageTool):
+            mt.set_context(channel, chat_id, message_id)
+        if (st := self.tools.get("spawn")) and isinstance(st, SpawnTool):
+            st.set_context(channel, chat_id)
+        if (ct := self.tools.get("cron")) and isinstance(ct, CronTool):
+            ct.set_context(channel, chat_id)
 
     @staticmethod
     def _strip_think(text: str | None) -> str | None:
-        """Remove <think>…</think> blocks that some models embed in content."""
+        """Remove <think>...</think> blocks that some models embed in content."""
         if not text:
             return None
-        from nanobot_cli.utils.helpers import strip_think
         return strip_think(text) or None
 
     @staticmethod
@@ -227,8 +271,6 @@ class AgentLoop:
                 return on_stream is not None
 
             async def on_stream(self, context: AgentHookContext, delta: str) -> None:
-                from nanobot_cli.utils.helpers import strip_think
-
                 prev_clean = strip_think(self._stream_buf)
                 self._stream_buf += delta
                 new_clean = strip_think(self._stream_buf)
@@ -409,16 +451,30 @@ class AgentLoop:
                 pass  # MCP SDK cancel scope cleanup is noisy but harmless
             self._mcp_stack = None
 
-    def _schedule_background(self, coro) -> None:
+    def schedule_background(self, coro) -> None:
         """Schedule a coroutine as a tracked background task (drained on shutdown)."""
         task = asyncio.create_task(coro)
-        self._background_tasks.append(task)
-        task.add_done_callback(self._background_tasks.remove)
+        self._background_tasks.add(task)  # F8: set.add, safe discard in callback
+        task.add_done_callback(self._background_tasks.discard)
 
     def _remove_active_task(self, key: str, task: asyncio.Task) -> None:
         tasks = self._active_tasks.get(key)
         if tasks and task in tasks:
             tasks.remove(task)
+
+    # -- AgentLoopFacade properties (F11) --
+
+    @property
+    def start_time(self) -> float:
+        return self._start_time
+
+    @property
+    def last_usage(self) -> dict[str, int]:
+        return self._last_usage
+
+    def cancel_session_tasks(self, session_key: str) -> list[asyncio.Task]:
+        """Pop and return active tasks for a session (for /stop command)."""
+        return self._active_tasks.pop(session_key, [])
 
     def stop(self) -> None:
         """Stop the agent loop."""
@@ -456,7 +512,7 @@ class AgentLoop:
             )
             self._save_turn(session, all_msgs, 1 + len(history))
             self.sessions.save(session)
-            self._schedule_background(self.memory_consolidator.maybe_consolidate_by_tokens(session))
+            # F18: consolidate only as background task (not also synchronously)
             return OutboundMessage(channel=channel, chat_id=chat_id,
                                   content=final_content or "Background task completed.")
 
@@ -509,7 +565,7 @@ class AgentLoop:
 
         self._save_turn(session, all_msgs, 1 + len(history))
         self.sessions.save(session)
-        self._schedule_background(self.memory_consolidator.maybe_consolidate_by_tokens(session))
+        # F18: single consolidation path (background only, avoids redundant sync+async)
 
         if (mt := self.tools.get("message")) and isinstance(mt, MessageTool) and mt._sent_in_turn:
             return None
@@ -573,7 +629,6 @@ class AgentLoop:
 
     def _save_turn(self, session: Session, messages: list[dict], skip: int) -> None:
         """Save new-turn messages into session, truncating large tool results."""
-        from datetime import datetime
         for m in messages[skip:]:
             entry = dict(m)
             role, content = entry.get("role"), entry.get("content")

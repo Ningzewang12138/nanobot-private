@@ -1,7 +1,9 @@
 """Context builder for assembling agent prompts."""
 
+import asyncio
 import base64
 import mimetypes
+import os
 import platform
 from pathlib import Path
 from typing import Any
@@ -24,9 +26,41 @@ class ContextBuilder:
         self.timezone = timezone
         self.memory = MemoryStore(workspace)
         self.skills = SkillsLoader(workspace)
+        # Cache for system prompt (F14: avoid re-reading files on every message)
+        self._cached_system_prompt: str | None = None
+        self._cached_skill_names: list[str] | None = None
+        self._bootstrap_mtimes: dict[str, float] = {}
+
+    def invalidate_cache(self) -> None:
+        """Invalidate the system prompt cache (call after memory consolidation or skill changes)."""
+        self._cached_system_prompt = None
+
+    def _bootstrap_files_changed(self) -> bool:
+        """Check if any bootstrap file has been modified since last cache."""
+        for filename in self.BOOTSTRAP_FILES:
+            file_path = self.workspace / filename
+            try:
+                mtime = file_path.stat().st_mtime if file_path.exists() else 0.0
+            except OSError:
+                mtime = 0.0
+            if self._bootstrap_mtimes.get(filename) != mtime:
+                return True
+        return False
 
     def build_system_prompt(self, skill_names: list[str] | None = None) -> str:
-        """Build the system prompt from identity, bootstrap files, memory, and skills."""
+        """Build the system prompt from identity, bootstrap files, memory, and skills.
+
+        Caches the result and returns it on subsequent calls unless
+        bootstrap files, memory, or skill names have changed (F14).
+        """
+        if (
+            self._cached_system_prompt is not None
+            and self._cached_skill_names == skill_names
+            and not self._bootstrap_files_changed()
+            and not self.memory.has_changed()
+        ):
+            return self._cached_system_prompt
+
         parts = [self._get_identity()]
 
         bootstrap = self._load_bootstrap_files()
@@ -52,7 +86,10 @@ Skills with available="false" need dependencies installed first - you can try in
 
 {skills_summary}""")
 
-        return "\n\n---\n\n".join(parts)
+        result = "\n\n---\n\n".join(parts)
+        self._cached_system_prompt = result
+        self._cached_skill_names = skill_names
+        return result
 
     def _get_identity(self) -> str:
         """Get the core identity section."""
@@ -111,14 +148,20 @@ IMPORTANT: To send files (images, documents, audio, video) to the user, you MUST
         return ContextBuilder._RUNTIME_CONTEXT_TAG + "\n" + "\n".join(lines)
 
     def _load_bootstrap_files(self) -> str:
-        """Load all bootstrap files from workspace."""
+        """Load all bootstrap files from workspace, updating mtime cache."""
         parts = []
 
         for filename in self.BOOTSTRAP_FILES:
             file_path = self.workspace / filename
             if file_path.exists():
+                try:
+                    self._bootstrap_mtimes[filename] = file_path.stat().st_mtime
+                except OSError:
+                    pass
                 content = file_path.read_text(encoding="utf-8")
                 parts.append(f"## {filename}\n\n{content}")
+            else:
+                self._bootstrap_mtimes[filename] = 0.0
 
         return "\n\n".join(parts) if parts else ""
 
