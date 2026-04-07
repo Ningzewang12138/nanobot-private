@@ -1,0 +1,306 @@
+# nanobot-cli
+
+[English](README.md) | 中文
+
+一个轻量级的个人 AI Agent 命令行框架。
+
+nanobot-cli 是 [nanobot](https://github.com/HKUDS/nanobot) 的精简 CLI 分支，移除了所有消息平台适配器（Telegram、Discord、Slack、微信等）和服务器/网关组件。保留的是一个干净、强大的 AI Agent，你可以直接在终端中交互，也可以通过 REST API 和 Web UI 使用。
+
+## 功能特性
+
+- **交互式 CLI Agent** — 流式输出、Markdown 渲染、命令历史
+- **REST API 服务器** — 同步和流式（SSE）端点
+- **Web UI** — 暗色主题浏览器聊天界面，零构建步骤
+- **终端聊天客户端** — 基于 Rich 的独立 REST API 客户端
+- **25+ LLM 提供商** — Anthropic、OpenAI、DeepSeek、Ollama、Gemini、Groq 等
+- **工具系统** — 文件 I/O、Shell 执行、Web 搜索/抓取、MCP 服务器、定时任务
+- **记忆与上下文** — 长期记忆归档、会话历史、技能注入
+- **MCP 支持** — 连接任意 Model Context Protocol 服务器（stdio 或 HTTP）
+- **子代理委派** — 启动子任务进行并行 Agent 工作
+
+## 快速开始
+
+```bash
+# 安装
+pip install -e .
+
+# 配置（交互式向导）
+nanobot-cli onboard --wizard
+
+# 开始聊天
+nanobot-cli agent
+```
+
+## CLI 命令
+
+```bash
+nanobot-cli agent                      # 交互式聊天
+nanobot-cli agent -m "你好"            # 单条消息
+nanobot-cli serve                      # 启动 REST API + Web UI
+nanobot-cli status                     # 显示配置和提供商状态
+nanobot-cli onboard                    # 初始化配置和工作区
+nanobot-cli provider login <name>      # OAuth 登录提供商
+```
+
+## 服务模式（REST API + Web UI）
+
+启动服务器以通过 HTTP 和浏览器访问 Agent：
+
+```bash
+nanobot-cli serve                              # 默认：端口 8000
+nanobot-cli serve --host 127.0.0.1 --port 8321 # 自定义主机/端口
+nanobot-cli serve --logs                       # 启用调试日志
+```
+
+启动后：
+
+| URL | 描述 |
+|-----|------|
+| `http://host:port/ui` | Web UI（聊天界面） |
+| `http://host:port/docs` | 交互式 API 文档（Swagger） |
+
+### API 端点
+
+| 方法 | 路径 | 描述 |
+|------|------|------|
+| `GET` | `/health` | 健康检查（状态 + 版本） |
+| `POST` | `/chat` | 同步聊天 |
+| `POST` | `/chat/stream` | 流式聊天（SSE） |
+| `GET` | `/sessions` | 列出会话 |
+| `GET` | `/sessions/{id}/messages?channel=api` | 获取会话的消息历史 |
+| `DELETE` | `/sessions/{id}?channel=api` | 删除会话 |
+
+### 聊天请求
+
+```json
+{
+  "message": "你好",
+  "session_id": "my-session",
+  "channel": "api",
+  "chat_id": "default"
+}
+```
+
+只有 `message` 是必填项。`session_id` 如果省略会自动生成；复用它可以继续对话。
+
+### SSE 流式事件
+
+```
+data: {"type": "delta", "content": "..."}
+data: {"type": "progress", "content": "搜索中..."}
+data: {"type": "stream_end"}
+data: {"type": "done", "response": "...", "session_id": "...", "usage": {...}}
+data: {"type": "error", "error": "..."}
+```
+
+### API 认证
+
+默认 API 是开放的（无需密钥）。要启用 API Key 认证，在配置文件中设置 `api.apiKey` 或设置环境变量 `NANOBOT_CLI_API__API_KEY`。除 `GET /health` 外的所有端点都将要求 `X-API-Key` 请求头。
+
+```bash
+# 在配置中设置密钥
+# "api": { "apiKey": "your-secret-key" }
+
+# 或通过环境变量
+NANOBOT_CLI_API__API_KEY=your-secret-key nanobot-cli serve
+```
+
+### CORS
+
+API 默认仅允许 localhost CORS 来源。通过配置中的 `api.allowedOrigins` 添加远程前端：
+
+```json
+"api": {
+  "allowedOrigins": [
+    "http://localhost:3000",
+    "https://your-frontend.example.com"
+  ]
+}
+```
+
+### 并发控制
+
+每个会话有独立的锁。同一会话内的请求串行执行（Agent 完成一轮后才开始下一轮）；不同会话的请求完全并行。并发会话数由 `NANOBOT_CLI_MAX_CONCURRENT_REQUESTS` 限制（默认 `3`；设为 `0` 表示不限制）。
+
+### curl 示例
+
+```bash
+# 健康检查（无需认证）
+curl http://127.0.0.1:8000/health
+
+# 同步聊天（带可选 API Key）
+curl -X POST http://127.0.0.1:8000/chat \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: your-secret-key" \
+  -d '{"message": "你好", "session_id": "s1"}'
+
+# 流式聊天
+curl -N -X POST http://127.0.0.1:8000/chat/stream \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: your-secret-key" \
+  -d '{"message": "你好", "session_id": "s1"}'
+```
+
+## Web UI
+
+Web UI 是一个单文件 HTML 应用，在 `/ui` 路径提供，无需构建步骤或 Node.js。
+
+- 暗色主题，ChatGPT 风格布局
+- 实时 SSE 流式传输，支持 Markdown 和代码高亮
+- 会话侧边栏（创建、切换、删除）
+- 连接状态指示器
+- Token 使用量显示
+- 响应式设计（桌面 + 移动端）
+
+## 终端聊天客户端
+
+一个基于 Rich 的独立终端客户端，用于连接 REST API：
+
+```bash
+nanobot-client                              # 连接默认服务器
+nanobot-client --url http://host:8321       # 自定义服务器
+nanobot-client --session my-session         # 恢复会话
+nanobot-client --no-stream                  # 同步模式
+nanobot-client --no-markdown                # 纯文本输出
+```
+
+客户端命令：`/new`、`/sessions`、`/switch <id>`、`/delete <id>`、`/status`、`/markdown`、`/clear`、`/help`、`/exit`
+
+## 配置
+
+配置文件位置：`~/.nanobot-cli/config.json`
+
+```json
+{
+  "agents": {
+    "defaults": {
+      "model": "anthropic/claude-sonnet-4-20250514",
+      "provider": "auto",
+      "maxTokens": 8192,
+      "contextWindowTokens": 65536,
+      "temperature": 0.1,
+      "maxToolIterations": 40,
+      "timezone": "UTC"
+    }
+  },
+  "providers": {
+    "anthropic": { "apiKey": "sk-ant-..." },
+    "openrouter": { "apiKey": "sk-or-..." },
+    "deepseek": { "apiKey": "sk-..." },
+    "ollama": { "apiBase": "http://localhost:11434/v1" }
+  },
+  "tools": {
+    "web": { "search": { "provider": "brave", "apiKey": "" } },
+    "exec": { "enable": true, "timeout": 60 },
+    "mcpServers": {}
+  },
+  "api": {
+    "apiKey": "",
+    "allowedOrigins": [
+      "http://localhost:3000",
+      "http://localhost:8000",
+      "http://127.0.0.1:8000"
+    ]
+  }
+}
+```
+
+**`api.apiKey`** — 请求头 `X-API-Key` 中需要的共享密钥。留空则禁用认证（默认）。
+
+**`api.allowedOrigins`** — CORS 允许的来源列表。默认包含常见 localhost 端口。如果前端来源不同，请添加。
+
+环境变量以 `NANOBOT_CLI_` 前缀可覆盖配置值（如 `NANOBOT_CLI_PROVIDERS__ANTHROPIC__API_KEY`）。
+
+工作区：`~/.nanobot-cli/workspace/`（会话、记忆、技能）
+
+## 支持的 LLM 提供商
+
+| 类别 | 提供商 |
+|------|--------|
+| 标准 | Anthropic、OpenAI、DeepSeek、Gemini、Mistral、Groq |
+| 网关 | OpenRouter、AiHubMix、SiliconFlow、火山引擎、BytePlus |
+| 国产 | 智谱（GLM）、灵积（通义千问）、月之暗面（Kimi）、阶跃星辰 |
+| 本地 | Ollama、vLLM、OpenVINO Model Server |
+| OAuth | OpenAI Codex、GitHub Copilot |
+
+提供商可从模型名称自动检测，也可在配置中显式指定。
+
+## 内置工具
+
+| 工具 | 描述 |
+|------|------|
+| `read_file` / `write_file` / `edit_file` / `list_dir` | 文件系统操作 |
+| `exec` | Shell 命令执行 |
+| `web_search` / `web_fetch` | Web 搜索和页面抓取 |
+| `cron` | 定时任务调度 |
+| `message` | Agent 间消息传递 |
+| `spawn` | 委派子任务给子代理 |
+| MCP 工具 | 来自已连接 MCP 服务器的任意工具 |
+
+## 技能系统
+
+技能是 Markdown 文件（`SKILL.md`），教会 Agent 特定领域的工具使用：
+
+| 技能 | 描述 |
+|------|------|
+| memory | 长期记忆管理 |
+| cron | 定时任务调度 |
+| github | 通过 `gh` CLI 使用 GitHub API |
+| weather | 天气查询（wttr.in / Open-Meteo） |
+| summarize | URL、文件和视频摘要 |
+| clawhub | 从 ClawHub 注册表搜索和安装技能 |
+| tmux | 远程控制 tmux 会话 |
+| skill-creator | 创建自定义技能 |
+
+自定义技能目录：`~/.nanobot-cli/workspace/skills/<name>/SKILL.md`
+
+## 架构
+
+```
+nanobot_cli/
+  agent/         核心 Agent 循环、上下文构建、记忆、工具
+  api/           REST API 服务器（FastAPI）
+  bus/           内部异步消息总线
+  cli/           CLI 命令（Typer + prompt_toolkit）
+  client.py      REST API 终端聊天客户端
+  command/       斜杠命令路由（/stop、/new、/help、/status）
+  config/        配置模式与加载器（Pydantic）
+  cron/          定时任务服务
+  errors.py      结构化异常层级
+  providers/     LLM 提供商（Anthropic、OpenAI 兼容、Azure、Codex）
+  security/      URL 验证工具
+  session/       对话历史（JSONL 持久化，原子写入）
+  static/        Web UI（单文件 HTML）
+  skills/        内置 Agent 技能
+  templates/     默认工作区模板
+  utils/         辅助函数（Token 估算、文本处理）
+```
+
+### 内部设计
+
+- **会话持久化** 使用原子写入（写入临时文件 + 重命名）防止崩溃时数据损坏。会话锁使用 `WeakValueDictionary` 自动清理。
+- **异步 I/O** — 会话和定时任务的文件操作通过 `asyncio.to_thread()` 卸载，避免阻塞事件循环。
+- **系统提示缓存** — `ContextBuilder` 缓存系统提示词，通过文件 mtime 变化触发失效，避免每条消息都重复读盘。
+- **工具工厂** — `create_base_tools()` 是共享工厂函数，`AgentLoop` 和 `SubagentManager` 共用，消除重复的工具注册代码。
+- **提供商工厂** — `providers/factory.py` 从配置创建 LLM 提供商，与 CLI 层解耦，可在测试和 API 入口复用。
+- **提供商解析器** — `providers/resolver.py` 将模型匹配到提供商配置，恢复了正确的依赖方向（提供商依赖配置，而非反向）。
+- **异常层级** — `errors.py` 定义 `NanobotError`、`ToolExecutionError`、`ProviderError` 和 `ConfigError`，用于结构化错误处理。
+- **命令门面** — `AgentLoopFacade` Protocol 仅暴露命令处理器需要的公共接口，避免直接访问私有属性。
+- **Token 用量累加** — `AgentRunner` 跨所有迭代累加 prompt/completion tokens，而非仅记录最后一次。
+
+## 安全
+
+- **API Key 认证** — 设置 `api.apiKey` 保护 REST API；未认证访问仅在回环接口上安全
+- **CORS** — 默认仅 localhost；对外暴露服务器前请进一步限制
+- **SSRF 防护** — Web 抓取和 Shell 命令执行异步 DNS 解析，阻止对私有/内网地址的请求
+- **Shell 防护** — `exec` 工具拦截 `rm -rf`、`dd`、`shutdown` 等危险模式和路径穿越；配合 `tools.restrictToWorkspace: true` 可获得更强隔离
+- **文件沙箱** — 设置 `tools.restrictToWorkspace: true` 将文件操作限制在工作区目录内
+
+## 环境要求
+
+- Python >= 3.11
+- 至少一个 LLM 提供商的 API Key
+
+## 许可证
+
+MIT

@@ -1,5 +1,7 @@
 # nanobot-cli
 
+English | [中文](README_zh.md)
+
 A lightweight personal AI agent framework for the command line.
 
 nanobot-cli is a stripped-down, CLI-focused fork of [nanobot](https://github.com/HKUDS/nanobot), removing all messaging platform adapters (Telegram, Discord, Slack, WeChat, etc.) and server/gateway components. What remains is a clean, powerful AI agent you interact with directly in your terminal — or through a REST API and Web UI.
