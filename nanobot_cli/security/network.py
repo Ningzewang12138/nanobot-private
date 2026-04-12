@@ -25,6 +25,11 @@ _URL_RE = re.compile(r"https?://[^\s\"'`;|<>]+", re.IGNORECASE)
 
 
 def _is_private(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    # Unwrap IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1) to check the real IPv4
+    # address against IPv4 blocked networks.  Without this, an attacker could
+    # bypass the filter via the mapped representation.
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+        addr = addr.ipv4_mapped
     return any(addr in net for net in _BLOCKED_NETWORKS)
 
 

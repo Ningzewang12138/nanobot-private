@@ -8,10 +8,15 @@ from typing import Any
 
 from loguru import logger
 
+from nanobot_cli.agent.compaction import (
+    compact_tool_results,
+    drop_old_rounds,
+    find_round_starts,
+)
 from nanobot_cli.agent.hook import AgentHook, AgentHookContext
 from nanobot_cli.agent.tools.registry import ToolRegistry
 from nanobot_cli.providers.base import LLMProvider, ToolCallRequest
-from nanobot_cli.utils.helpers import build_assistant_message
+from nanobot_cli.utils.helpers import build_assistant_message, estimate_prompt_tokens
 
 _DEFAULT_MAX_ITERATIONS_MESSAGE = (
     "I reached the maximum number of tool call iterations ({max_iterations}) "
@@ -339,44 +344,17 @@ class AgentRunner:
         activates when the estimated token count exceeds *threshold*
         of *context_window_tokens*.
         """
-        from nanobot_cli.utils.helpers import estimate_prompt_tokens
-
         estimated = estimate_prompt_tokens(messages)
         budget = context_window_tokens * threshold
         if estimated < budget:
             return messages
 
-        # Locate the start index of each tool-call round (assistant w/ tool_calls).
-        round_starts = [
-            i for i, m in enumerate(messages)
-            if m.get("role") == "assistant" and m.get("tool_calls")
-        ]
+        round_starts = find_round_starts(messages)
         if len(round_starts) <= _COMPACT_KEEP_RECENT_ROUNDS:
             return messages
 
-        # Everything before this index belongs to "old" rounds that can be compacted.
         compact_before = round_starts[-_COMPACT_KEEP_RECENT_ROUNDS]
-
-        compacted = 0
-        result: list[dict[str, Any]] = []
-        for i, msg in enumerate(messages):
-            if msg.get("role") == "tool" and i < compact_before:
-                content = msg.get("content", "")
-                char_count: int
-                if isinstance(content, str):
-                    char_count = len(content)
-                elif isinstance(content, list):
-                    char_count = sum(
-                        len(b.get("text", "")) if isinstance(b, dict) else len(str(b))
-                        for b in content
-                    )
-                else:
-                    char_count = len(str(content))
-                if char_count > 80:
-                    result.append({**msg, "content": f"[compacted: {char_count} chars]"})
-                    compacted += 1
-                    continue
-            result.append(msg)
+        result, compacted = compact_tool_results(messages, compact_before)
 
         if compacted:
             logger.info(
@@ -399,95 +377,37 @@ class AgentRunner:
         3. If still over budget, drops complete rounds from oldest end
            (always preserving tool_call_id correspondence)
         """
-        from nanobot_cli.utils.helpers import estimate_prompt_tokens
-
         # Guard: if context_window_tokens is 0 (disabled), use Phase 1 only.
         if context_window_tokens <= 0:
-            # Best-effort: just compact tool results, can't target a budget.
-            result: list[dict[str, Any]] = []
-            for msg in messages:
-                if msg.get("role") == "tool":
-                    content = msg.get("content", "")
-                    clen = len(content) if isinstance(content, str) else len(str(content))
-                    if clen > 40:
-                        result.append({**msg, "content": f"[compacted: {clen} chars]"})
-                        continue
-                result.append(msg)
+            result, _ = compact_tool_results(messages, len(messages), min_chars=40)
             logger.warning("Force compaction (no budget): compacted tool results only")
             return result
 
-        # Phase 1: compact all tool results except last 2 rounds
-        round_starts = [
-            i for i, m in enumerate(messages)
-            if m.get("role") == "assistant" and m.get("tool_calls")
-        ]
+        # Phase 1: compact all tool results except last 2 rounds,
+        # and truncate long assistant messages in old rounds.
+        round_starts = find_round_starts(messages)
         keep_recent = min(2, len(round_starts))
         compact_before = round_starts[-keep_recent] if keep_recent > 0 else len(messages)
 
-        result = []
-        compacted = 0
-        for i, msg in enumerate(messages):
-            if i < compact_before:
-                role = msg.get("role", "")
-                if role == "tool":
-                    content = msg.get("content", "")
-                    clen = len(content) if isinstance(content, str) else len(str(content))
-                    if clen > 40:
-                        result.append({**msg, "content": f"[compacted: {clen} chars]"})
-                        compacted += 1
-                        continue
-                elif role == "assistant" and not msg.get("tool_calls"):
-                    content = msg.get("content", "")
-                    if isinstance(content, str) and len(content) > 500:
-                        result.append({**msg, "content": content[:200] + "\n...[truncated]"})
-                        compacted += 1
-                        continue
-            result.append(msg)
+        result, compacted = compact_tool_results(
+            messages, compact_before,
+            min_chars=40,
+            also_truncate_assistant=True,
+        )
 
         # Phase 2: if still over ~60% budget, drop complete rounds from oldest.
-        # We cut only at round boundaries to preserve tool_call_id correspondence.
-        target = context_window_tokens * 0.6
+        target = int(context_window_tokens * 0.6)
         estimated = estimate_prompt_tokens(result)
         if estimated > target:
-            # Re-locate round starts in the compacted result.
-            new_round_starts = [
-                i for i, m in enumerate(result)
-                if m.get("role") == "assistant" and m.get("tool_calls")
-            ]
-            # Try dropping oldest rounds one at a time until under budget.
-            # Always keep at least the last 2 rounds.
-            min_keep = min(2, len(new_round_starts))
-            best_cut = 0
-            for ri in range(len(new_round_starts) - min_keep):
-                cut_at = new_round_starts[ri + 1]  # cut just before next round
-                probe = [m for m in result[:cut_at] if m.get("role") == "system"]
-                probe_est = estimate_prompt_tokens(probe + result[cut_at:])
-                best_cut = cut_at
-                if probe_est <= target:
-                    break
-
-            if best_cut > 0:
-                # Preserve system messages and the first user message (the
-                # original task request) so the agent retains task context.
-                preserved = []
-                first_user_kept = False
-                for m in result[:best_cut]:
-                    if m.get("role") == "system":
-                        preserved.append(m)
-                    elif m.get("role") == "user" and not first_user_kept:
-                        preserved.append(m)
-                        first_user_kept = True
-                dropped = best_cut - len(preserved)
-                summary = {
-                    "role": "system",
-                    "content": (
-                        f"[Context overflow recovery: {dropped} older messages "
-                        f"were removed to fit the context window. "
-                        "Continue the task with the remaining context.]"
-                    ),
-                }
-                result = preserved + [summary] + result[best_cut:]
-                compacted += dropped
+            result, dropped = drop_old_rounds(
+                result, target, min_keep=2,
+                summary_template=(
+                    "[Context overflow recovery: {dropped} older messages "
+                    "were removed to fit the context window. "
+                    "Continue the task with the remaining context.]"
+                ),
+            )
+            compacted += dropped
 
         logger.warning(
             "Force compaction: compacted/dropped {} messages "

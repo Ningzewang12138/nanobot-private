@@ -285,6 +285,48 @@ class LLMProvider(ABC):
         except Exception as exc:
             return LLMResponse(content=f"Error calling LLM: {exc}", finish_reason="error")
 
+    async def _call_with_retry(
+        self,
+        call_fn: Callable[..., Awaitable[LLMResponse]],
+        messages: list[dict[str, Any]],
+        kw: dict[str, Any],
+    ) -> LLMResponse:
+        """Shared retry loop for chat/chat_stream with transient-error backoff."""
+        for attempt, delay in enumerate(self._CHAT_RETRY_DELAYS, start=1):
+            response = await call_fn(**kw)
+
+            if response.finish_reason != "error":
+                return response
+
+            if not self._is_transient_error(response.content):
+                stripped = self._strip_image_content(messages)
+                if stripped is not None:
+                    logger.warning("Non-transient LLM error with image content, retrying without images")
+                    return await call_fn(**{**kw, "messages": stripped})
+                return response
+
+            logger.warning(
+                "LLM transient error (attempt {}/{}), retrying in {}s: {}",
+                attempt, len(self._CHAT_RETRY_DELAYS), delay,
+                (response.content or "")[:120].lower(),
+            )
+            await asyncio.sleep(delay)
+
+        return await call_fn(**kw)
+
+    def _resolve_generation_defaults(
+        self,
+        max_tokens: object,
+        temperature: object,
+        reasoning_effort: object,
+    ) -> tuple[Any, Any, Any]:
+        """Replace sentinel values with defaults from ``self.generation``."""
+        return (
+            self.generation.max_tokens if max_tokens is self._SENTINEL else max_tokens,
+            self.generation.temperature if temperature is self._SENTINEL else temperature,
+            self.generation.reasoning_effort if reasoning_effort is self._SENTINEL else reasoning_effort,
+        )
+
     async def chat_stream_with_retry(
         self,
         messages: list[dict[str, Any]],
@@ -297,41 +339,16 @@ class LLMProvider(ABC):
         on_content_delta: Callable[[str], Awaitable[None]] | None = None,
     ) -> LLMResponse:
         """Call chat_stream() with retry on transient provider failures."""
-        if max_tokens is self._SENTINEL:
-            max_tokens = self.generation.max_tokens
-        if temperature is self._SENTINEL:
-            temperature = self.generation.temperature
-        if reasoning_effort is self._SENTINEL:
-            reasoning_effort = self.generation.reasoning_effort
-
+        max_tokens, temperature, reasoning_effort = self._resolve_generation_defaults(
+            max_tokens, temperature, reasoning_effort,
+        )
         kw: dict[str, Any] = dict(
             messages=messages, tools=tools, model=model,
             max_tokens=max_tokens, temperature=temperature,
             reasoning_effort=reasoning_effort, tool_choice=tool_choice,
             on_content_delta=on_content_delta,
         )
-
-        for attempt, delay in enumerate(self._CHAT_RETRY_DELAYS, start=1):
-            response = await self._safe_chat_stream(**kw)
-
-            if response.finish_reason != "error":
-                return response
-
-            if not self._is_transient_error(response.content):
-                stripped = self._strip_image_content(messages)
-                if stripped is not None:
-                    logger.warning("Non-transient LLM error with image content, retrying without images")
-                    return await self._safe_chat_stream(**{**kw, "messages": stripped})
-                return response
-
-            logger.warning(
-                "LLM transient error (attempt {}/{}), retrying in {}s: {}",
-                attempt, len(self._CHAT_RETRY_DELAYS), delay,
-                (response.content or "")[:120].lower(),
-            )
-            await asyncio.sleep(delay)
-
-        return await self._safe_chat_stream(**kw)
+        return await self._call_with_retry(self._safe_chat_stream, messages, kw)
 
     async def chat_with_retry(
         self,
@@ -349,40 +366,15 @@ class LLMProvider(ABC):
         so callers no longer need to thread temperature / max_tokens /
         reasoning_effort through every layer.
         """
-        if max_tokens is self._SENTINEL:
-            max_tokens = self.generation.max_tokens
-        if temperature is self._SENTINEL:
-            temperature = self.generation.temperature
-        if reasoning_effort is self._SENTINEL:
-            reasoning_effort = self.generation.reasoning_effort
-
+        max_tokens, temperature, reasoning_effort = self._resolve_generation_defaults(
+            max_tokens, temperature, reasoning_effort,
+        )
         kw: dict[str, Any] = dict(
             messages=messages, tools=tools, model=model,
             max_tokens=max_tokens, temperature=temperature,
             reasoning_effort=reasoning_effort, tool_choice=tool_choice,
         )
-
-        for attempt, delay in enumerate(self._CHAT_RETRY_DELAYS, start=1):
-            response = await self._safe_chat(**kw)
-
-            if response.finish_reason != "error":
-                return response
-
-            if not self._is_transient_error(response.content):
-                stripped = self._strip_image_content(messages)
-                if stripped is not None:
-                    logger.warning("Non-transient LLM error with image content, retrying without images")
-                    return await self._safe_chat(**{**kw, "messages": stripped})
-                return response
-
-            logger.warning(
-                "LLM transient error (attempt {}/{}), retrying in {}s: {}",
-                attempt, len(self._CHAT_RETRY_DELAYS), delay,
-                (response.content or "")[:120].lower(),
-            )
-            await asyncio.sleep(delay)
-
-        return await self._safe_chat(**kw)
+        return await self._call_with_retry(self._safe_chat, messages, kw)
 
     @abstractmethod
     def get_default_model(self) -> str:

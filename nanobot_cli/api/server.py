@@ -214,8 +214,8 @@ def create_app(agent_loop, session_manager, api_config=None, bus=None) -> FastAP
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cfg.allowed_origins,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "X-API-Key", "Authorization"],
     )
 
     # ------------------------------------------------------------------

@@ -262,6 +262,11 @@ class AgentLoop:
         replacing older tool results with compact placeholders to free token
         budget for the next continuation round.
         """
+        from nanobot_cli.agent.compaction import (
+            compact_tool_results,
+            drop_old_rounds,
+            find_round_starts,
+        )
         from nanobot_cli.utils.helpers import estimate_prompt_tokens
 
         budget = self.context_window_tokens
@@ -276,65 +281,28 @@ class AgentLoop:
 
         # Phase 1: compact old tool results (keep last 5 rounds)
         keep_recent = 5
-        round_starts = [
-            i for i, m in enumerate(messages)
-            if m.get("role") == "assistant" and m.get("tool_calls")
-        ]
+        round_starts = find_round_starts(messages)
         compact_before = round_starts[-keep_recent] if len(round_starts) > keep_recent else 0
 
-        result: list[dict] = []
-        for i, msg in enumerate(messages):
-            if msg.get("role") == "tool" and i < compact_before:
-                content = msg.get("content", "")
-                clen = len(content) if isinstance(content, str) else len(str(content))
-                if clen > 80:
-                    result.append({**msg, "content": f"[compacted: {clen} chars]"})
-                    continue
-            result.append(msg)
+        result, _ = compact_tool_results(messages, compact_before)
 
         # Phase 2: if still over budget, drop complete rounds from oldest.
-        # Cut only at round boundaries to preserve tool_call_id correspondence.
         estimated_after_p1 = estimate_prompt_tokens(result)
         if estimated_after_p1 > target:
-            new_round_starts = [
-                i for i, m in enumerate(result)
-                if m.get("role") == "assistant" and m.get("tool_calls")
-            ]
-            # Keep at least the last 3 rounds
-            min_keep = min(3, len(new_round_starts))
-            best_cut = 0
-            for ri in range(len(new_round_starts) - min_keep):
-                best_cut = new_round_starts[ri + 1]
-                probe_sys = [m for m in result[:best_cut] if m.get("role") == "system"]
-                if estimate_prompt_tokens(probe_sys + result[best_cut:]) <= target:
-                    break
+            result, _ = drop_old_rounds(
+                result, target, min_keep=3,
+                summary_template=(
+                    "[Context compacted: {dropped} earlier messages were "
+                    "removed to stay within the context window. "
+                    "The conversation continues below.]"
+                ),
+            )
 
-            if best_cut > 0:
-                # Preserve system messages and the first user message (the
-                # original task request) so the agent retains task context.
-                preserved = []
-                first_user_kept = False
-                for m in result[:best_cut]:
-                    if m.get("role") == "system":
-                        preserved.append(m)
-                    elif m.get("role") == "user" and not first_user_kept:
-                        preserved.append(m)
-                        first_user_kept = True
-                dropped = best_cut - len(preserved)
-                summary_msg = {
-                    "role": "system",
-                    "content": (
-                        f"[Context compacted: {dropped} earlier messages were "
-                        f"removed to stay within the context window. "
-                        f"The conversation continues below.]"
-                    ),
-                }
-                result = preserved + [summary_msg] + result[best_cut:]
-
+        final_est = estimate_prompt_tokens(result) if estimated_after_p1 > target else estimated_after_p1
         logger.info(
             "Continuation compaction: {} -> {} messages (est. {} -> {} tokens)",
             len(messages), len(result),
-            estimated_after_p1, estimate_prompt_tokens(result),
+            estimated, final_est,
         )
         return result
 
@@ -735,7 +703,10 @@ class AgentLoop:
                 new_cfg = new_servers[k]
                 if (old_cfg.command != new_cfg.command or old_cfg.url != new_cfg.url
                         or old_cfg.args != new_cfg.args or old_cfg.type != new_cfg.type
-                        or old_cfg.enabled_tools != new_cfg.enabled_tools):
+                        or old_cfg.enabled_tools != new_cfg.enabled_tools
+                        or old_cfg.env != new_cfg.env
+                        or old_cfg.headers != new_cfg.headers
+                        or old_cfg.tool_timeout != new_cfg.tool_timeout):
                     changed = True
                     break
             if not changed:

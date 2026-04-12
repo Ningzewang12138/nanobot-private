@@ -117,7 +117,9 @@ def _init_prompt_session() -> None:
 
 
 def _make_console() -> Console:
-    return Console(file=sys.stdout)
+    # Re-export from stream module (canonical definition).
+    from nanobot_cli.cli.stream import _make_console as _mc
+    return _mc()
 
 
 def _render_interactive_ansi(render_fn) -> str:
@@ -373,6 +375,23 @@ def _warn_deprecated_config_keys(config_path: Path | None) -> None:
         )
 
 
+def _setup_logging(logs: bool) -> None:
+    """Enable or disable nanobot-cli runtime logging."""
+    from loguru import logger
+    if logs:
+        logger.enable("nanobot_cli")
+    else:
+        logger.disable("nanobot_cli")
+
+
+def _create_cron(cfg: "Config") -> Any:
+    """Create CronService with workspace-scoped store, migrating legacy data if needed."""
+    from nanobot_cli.cron.service import CronService
+    if is_default_workspace(cfg.workspace_path):
+        _migrate_cron_store(cfg)
+    return CronService(cfg.workspace_path / "cron" / "jobs.json")
+
+
 def _build_agent_loop(
     cfg: "Config",
     bus: Any,
@@ -430,28 +449,13 @@ def agent(
     logs: bool = typer.Option(False, "--logs/--no-logs", help="Show nanobot-cli runtime logs during chat"),
 ):
     """Interact with the agent directly."""
-    from loguru import logger
-
     from nanobot_cli.bus.queue import MessageBus
-    from nanobot_cli.cron.service import CronService
-
     config = _load_runtime_config(config, workspace)
     sync_workspace_templates(config.workspace_path)
 
     bus = MessageBus()
-
-    # Preserve existing single-workspace installs, but keep custom workspaces clean.
-    if is_default_workspace(config.workspace_path):
-        _migrate_cron_store(config)
-
-    # Create cron service with workspace-scoped store
-    cron_store_path = config.workspace_path / "cron" / "jobs.json"
-    cron = CronService(cron_store_path)
-
-    if logs:
-        logger.enable("nanobot_cli")
-    else:
-        logger.disable("nanobot_cli")
+    cron = _create_cron(config)
+    _setup_logging(logs)
 
     agent_loop = _build_agent_loop(config, bus, cron)
 
@@ -654,29 +658,17 @@ def serve(
     logs: bool = typer.Option(False, "--logs/--no-logs", help="Show nanobot-cli runtime logs"),
 ):
     """Start the REST API server."""
-    from loguru import logger
-
     from nanobot_cli.api.server import create_app
     from nanobot_cli.bus.queue import MessageBus
-    from nanobot_cli.cron.service import CronService
     from nanobot_cli.session.manager import SessionManager
 
     cfg = _load_runtime_config(config, workspace)
     sync_workspace_templates(cfg.workspace_path)
-
-    if logs:
-        logger.enable("nanobot_cli")
-    else:
-        logger.disable("nanobot_cli")
+    _setup_logging(logs)
 
     bus = MessageBus()
     session_manager = SessionManager(cfg.workspace_path)
-
-    if is_default_workspace(cfg.workspace_path):
-        _migrate_cron_store(cfg)
-
-    cron_store_path = cfg.workspace_path / "cron" / "jobs.json"
-    cron = CronService(cron_store_path)
+    cron = _create_cron(cfg)
 
     # Pass session_manager so AgentLoop and the API share the same session store.
     agent_loop = _build_agent_loop(cfg, bus, cron, session_manager=session_manager)

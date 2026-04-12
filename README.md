@@ -328,8 +328,10 @@ nanobot_cli/
 - **Auto-continuation** — when the agent reaches its max tool iterations, the loop automatically compacts context and injects a continuation prompt, bounded by a configurable timeout and round limit.
 - **Context overflow recovery** — detects API context-length errors (11 keyword patterns), force-compacts messages preserving tool-call-id correspondence and the original task request, then retries up to 2 times independently of the normal error budget.
 - **Output truncation recovery** — detects `finish_reason="length"` and injects continuation prompts to recover partial responses, up to 3 attempts before returning the accumulated content.
-- **Round-boundary compaction** — all message-dropping operations cut only at round boundaries (where an assistant message with `tool_calls` begins), preserving the pairing between `role: "assistant"` tool calls and `role: "tool"` results that the API requires.
+- **Round-boundary compaction** — all message-dropping operations cut only at round boundaries (where an assistant message with `tool_calls` begins), preserving the pairing between `role: "assistant"` tool calls and `role: "tool"` results that the API requires. Shared compaction utilities (`agent/compaction.py`) are used by all three compaction call-sites.
 - **BaseExceptionGroup safety** — `_dispatch()` and SSE streaming catch `BaseException` (not just `Exception`) because MCP SDK's anyio cancel-scope cleanup can raise `BaseExceptionGroup`, which would otherwise crash the agent loop or hang SSE connections.
+- **MCP auto-detection** — the agent loop polls config file mtime every ~5 seconds, comparing all server fields (command, url, args, type, env, headers, tool_timeout, enabled_tools) to trigger automatic hot-reload when MCP configuration changes.
+- **SSRF hardening** — IPv4-mapped IPv6 addresses (e.g. `::ffff:127.0.0.1`) are unwrapped and checked against IPv4 blocked networks, preventing bypass via mapped representations.
 
 ## Security
 

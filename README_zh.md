@@ -328,8 +328,10 @@ nanobot_cli/
 - **自动续跑** — 当 Agent 达到最大工具迭代次数时，循环自动压缩上下文并注入续跑提示词，受可配置的超时和轮数上限约束。
 - **上下文溢出恢复** — 检测 API 上下文长度错误（11 种关键词模式），强制压缩消息（保留 tool_call_id 对应关系和原始任务请求），最多独立重试 2 次，不消耗常规错误预算。
 - **输出截断恢复** — 检测 `finish_reason="length"`，注入续写提示词恢复部分响应，最多尝试 3 次后返回累积内容。
-- **轮次边界压缩** — 所有消息丢弃操作仅在轮次边界（带 `tool_calls` 的 assistant 消息起始处）切割，保留 API 要求的 `role: "assistant"` 工具调用与 `role: "tool"` 结果的配对关系。
+- **轮次边界压缩** — 所有消息丢弃操作仅在轮次边界（带 `tool_calls` 的 assistant 消息起始处）切割，保留 API 要求的 `role: "assistant"` 工具调用与 `role: "tool"` 结果的配对关系。共享压缩工具（`agent/compaction.py`）被三个压缩调用点复用。
 - **BaseExceptionGroup 安全** — `_dispatch()` 和 SSE 流式处理捕获 `BaseException`（而非仅 `Exception`），因为 MCP SDK 的 anyio 取消作用域清理可能抛出 `BaseExceptionGroup`，否则会导致 Agent 循环崩溃或 SSE 连接挂起。
+- **MCP 自动检测** — Agent 循环每 ~5 秒轮询配置文件 mtime，比较所有服务器字段（command、url、args、type、env、headers、tool_timeout、enabled_tools）以在 MCP 配置变更时触发自动热重载。
+- **SSRF 加固** — IPv4 映射的 IPv6 地址（如 `::ffff:127.0.0.1`）会被解包并检查 IPv4 封锁网络，防止通过映射表示绕过。
 
 ## 安全
 

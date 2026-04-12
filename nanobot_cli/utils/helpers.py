@@ -10,6 +10,20 @@ from typing import Any
 
 import tiktoken
 
+# Module-level encoder singleton — avoids repeated function-call overhead.
+# tiktoken.get_encoding() caches internally, but the lookup still has dict/lock
+# overhead on every call.  A direct reference is ~10x faster in tight loops
+# like token estimation during compaction.
+_tiktoken_enc: tiktoken.Encoding | None = None
+
+
+def _get_encoder() -> tiktoken.Encoding:
+    """Return the cached cl100k_base encoder, initializing on first call."""
+    global _tiktoken_enc
+    if _tiktoken_enc is None:
+        _tiktoken_enc = tiktoken.get_encoding("cl100k_base")
+    return _tiktoken_enc
+
 
 def strip_think(text: str) -> str:
     """Remove <think>…</think> blocks and any unclosed trailing <think> tag."""
@@ -141,7 +155,7 @@ def estimate_prompt_tokens(
     reasoning_content, tool_call_id, name, plus per-message framing overhead.
     """
     try:
-        enc = tiktoken.get_encoding("cl100k_base")
+        enc = _get_encoder()
         parts: list[str] = []
         for msg in messages:
             content = msg.get("content")
@@ -208,7 +222,7 @@ def estimate_message_tokens(message: dict[str, Any]) -> int:
     if not payload:
         return 4
     try:
-        enc = tiktoken.get_encoding("cl100k_base")
+        enc = _get_encoder()
         return max(4, len(enc.encode(payload)) + 4)
     except Exception:
         return max(4, len(payload) // 4 + 4)
