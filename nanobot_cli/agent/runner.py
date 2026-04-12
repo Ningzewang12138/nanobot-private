@@ -254,11 +254,11 @@ class AgentRunner:
             # Fix 1: handle output-length truncation — inject a continuation prompt
             # instead of silently returning a partial/incomplete response.
             if response.finish_reason == "length":
-                # Signal resuming=True so the renderer resets for the next attempt.
-                if hook.wants_streaming():
-                    await hook.on_stream_end(context, resuming=True)
                 consecutive_length_truncations += 1
                 if consecutive_length_truncations <= spec.max_length_recoveries:
+                    # Will continue — signal resuming=True so renderer resets.
+                    if hook.wants_streaming():
+                        await hook.on_stream_end(context, resuming=True)
                     logger.warning(
                         "LLM response truncated (length), injecting continuation "
                         "({}/{})",
@@ -320,6 +320,10 @@ class AgentRunner:
             await hook.after_iteration(context)
             break
         else:
+            # Last iteration ended with tool_calls + on_stream_end(resuming=True).
+            # Close the stream cleanly before returning.
+            if hook.wants_streaming():
+                await hook.on_stream_end(context, resuming=False)
             stop_reason = "max_iterations"
             template = spec.max_iterations_message or _DEFAULT_MAX_ITERATIONS_MESSAGE
             final_content = template.format(max_iterations=spec.max_iterations)

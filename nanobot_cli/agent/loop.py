@@ -373,6 +373,8 @@ class AgentLoop:
         # compact the context and re-run.  max_auto_continuations=0 means
         # unlimited (bounded only by auto_continuation_timeout).
         all_tools_used: list[str] = []
+        turn_new_messages: list[dict[str, Any]] = []  # new messages produced this turn
+        accumulated_usage: dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0}
         current_messages = initial_messages
         result: AgentRunResult | None = None
         continuation_start = time.time()
@@ -380,6 +382,7 @@ class AgentLoop:
         # Upper bound for the loop: 0 means unlimited (use timeout only).
         max_rounds = (1 + self._max_auto_continuations) if self._max_auto_continuations > 0 else 999
         for continuation in range(max_rounds):
+            pre_run_len = len(current_messages)
             result = await self.runner.run(AgentRunSpec(
                 initial_messages=current_messages,
                 tools=self.tools,
@@ -391,8 +394,13 @@ class AgentLoop:
                 context_window_tokens=self.context_window_tokens,
                 context_compact_threshold=self._context_compact_threshold,
             ))
+            # Track new messages from this round (after the existing prefix)
+            turn_new_messages.extend(result.messages[pre_run_len:])
             all_tools_used.extend(result.tools_used)
-            self._last_usage = result.usage
+            # Accumulate usage across continuation rounds
+            for k in ("prompt_tokens", "completion_tokens"):
+                accumulated_usage[k] += result.usage.get(k, 0)
+            self._last_usage = accumulated_usage
 
             if result.stop_reason != "max_iterations":
                 break
@@ -419,7 +427,7 @@ class AgentLoop:
             # Compact context before continuing to free up token budget
             current_messages = self._compact_for_continuation(result.messages)
             tools_summary = ", ".join(set(result.tools_used[-10:])) if result.tools_used else "none"
-            current_messages.append({
+            cont_msg: dict[str, Any] = {
                 "role": "user",
                 "content": (
                     f"[System: The previous execution reached its iteration limit "
@@ -428,7 +436,9 @@ class AgentLoop:
                     "Please continue the task from where you left off. "
                     "Do not repeat completed steps.]"
                 ),
-            })
+            }
+            current_messages.append(cont_msg)
+            turn_new_messages.append(cont_msg)
 
             logger.info(
                 "Auto-continuing after max_iterations (round {}, {:.0f}s elapsed)",
@@ -436,10 +446,10 @@ class AgentLoop:
             )
 
         if result is None:
-            return "I could not process the request.", [], initial_messages
+            return "I could not process the request.", [], initial_messages, []
         if result.stop_reason == "error":
             logger.error("LLM returned error: {}", (result.final_content or "")[:200])
-        return result.final_content, all_tools_used, result.messages
+        return result.final_content, all_tools_used, result.messages, turn_new_messages
 
     async def run(self) -> None:
         """Run the agent loop, dispatching messages as tasks to stay responsive to /stop."""
@@ -855,7 +865,7 @@ class AgentLoop:
                 channel=msg.channel, chat_id=msg.chat_id, content=content, metadata=meta,
             ))
 
-        final_content, _, all_msgs = await self._run_agent_loop(
+        final_content, _, all_msgs, turn_new = await self._run_agent_loop(
             initial_messages,
             on_progress=on_progress or _bus_progress,
             on_stream=on_stream,
@@ -867,7 +877,11 @@ class AgentLoop:
         if final_content is None:
             final_content = "I've completed processing but have no response to give."
 
-        self._save_turn(session, all_msgs, 1 + len(history))
+        # Save user message + new messages from the turn.  Using turn_new
+        # instead of positional skip avoids data loss when auto-continuation
+        # compaction shortens the message list.
+        save_msgs = [initial_messages[-1]] + turn_new
+        self._save_turn(session, save_msgs, 0)
         self.sessions.save(session)
         # F18: single consolidation path (background only, avoids redundant sync+async)
 
@@ -880,6 +894,7 @@ class AgentLoop:
         meta = dict(msg.metadata or {})
         if on_stream is not None:
             meta["_streamed"] = True
+        meta["usage"] = self._last_usage
         return OutboundMessage(
             channel=msg.channel, chat_id=msg.chat_id, content=final_content,
             metadata=meta,

@@ -337,6 +337,11 @@ nanobot_cli/
 - **致命工具错误的会话完整性** — 工具结果在致命错误中断前始终追加到消息中，防止孤立的 `tool_calls` 缺少匹配 `tool` 响应导致会话损坏。
 - **流事件正确性** — `on_stream_end(resuming=True)` 仅在实际重试时调用，消除达到最大错误次数时的虚假双重调用。
 - **瞬态错误检测精度** — `_TRANSIENT_ERROR_MARKERS` 从宽泛子串（`"500"`、`"eof"`）收紧为特定短语（`"status 500"`、`"eof occurred"` 等），消除最多浪费 31 秒的误报重试。
+- **自动续跑后的会话保存** — `_save_turn` 现在使用跟踪的 `turn_new_messages` 而非位置偏移量跳过，防止自动续跑压缩缩短消息列表时的静默数据丢失。
+- **跨续跑的用量累加** — token 用量现在跨所有自动续跑轮次累加（之前仅保留最后一轮的用量）。用量也注入到出站元数据中，使 API 客户端收到准确的 `usage` 数据。
+- **长度恢复的流清理** — `on_stream_end(resuming=True)` 现在仅在恢复分支内调用（当续写实际会发生时），防止长度恢复次数耗尽时的虚假双重调用。
+- **最大迭代次数的流清理** — 在 `max_iterations` 耗尽时的 for-else 子句中添加 `on_stream_end(resuming=False)`，确保流式传输契约正确关闭。
+- **同步 `/chat` 错误处理** — 同步 `POST /chat` 端点现在用 `try/except BaseException` 包裹 Agent 调用并返回结构化 500 错误，与 SSE 路径的错误处理保持一致。
 
 ## 安全
 

@@ -337,6 +337,11 @@ nanobot_cli/
 - **Fatal tool error session integrity** — tool results are always appended to messages before breaking on fatal error, preventing session corruption from orphaned `tool_calls` without matching `tool` responses.
 - **Stream event correctness** — `on_stream_end(resuming=True)` is only called when a retry will actually follow, eliminating spurious double-calls when max errors is reached.
 - **Transient error detection precision** — `_TRANSIENT_ERROR_MARKERS` tightened from broad substrings (`"500"`, `"eof"`) to specific phrases (`"status 500"`, `"eof occurred"`, etc.), eliminating false-positive retries that wasted up to 31 seconds.
+- **Session save after auto-continuation** — `_save_turn` now uses tracked `turn_new_messages` instead of positional skip offset, preventing silent data loss when auto-continuation compaction shortens the message list.
+- **Usage accumulation across continuations** — token usage is now accumulated across all auto-continuation rounds (previously only the last round's usage was kept). Usage is also injected into outbound metadata so API clients receive accurate `usage` data.
+- **Length recovery stream cleanup** — `on_stream_end(resuming=True)` is now only called inside the recovery branch (when continuation will actually follow), preventing a spurious double-call when length recoveries are exhausted.
+- **Max-iterations stream cleanup** — added `on_stream_end(resuming=False)` in the for-else clause when `max_iterations` is exhausted, ensuring the streaming contract is properly closed.
+- **Sync `/chat` error handling** — the synchronous `POST /chat` endpoint now wraps the agent call in `try/except BaseException` and returns a structured 500 error, matching the SSE path's error handling.
 
 ## Security
 

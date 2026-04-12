@@ -269,15 +269,19 @@ def create_app(agent_loop, session_manager, api_config=None, bus=None) -> FastAP
         sid = _resolve_session_id(req)
         key = _session_key(sid, req.channel)
 
-        async with _get_lock(key):
-            response = await agent_loop.process_direct(
-                content=req.message,
-                session_key=key,
-                channel=req.channel,
-                # Use session_id as chat_id so subagents can route their
-                # results back to the correct session.
-                chat_id=sid,
-            )
+        try:
+            async with _get_lock(key):
+                response = await agent_loop.process_direct(
+                    content=req.message,
+                    session_key=key,
+                    channel=req.channel,
+                    # Use session_id as chat_id so subagents can route their
+                    # results back to the correct session.
+                    chat_id=sid,
+                )
+        except BaseException as exc:
+            logger.error("Sync /chat failed: {}", exc)
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
 
         content = response.content if response else ""
         meta = response.metadata if response else {}
