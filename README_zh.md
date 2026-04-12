@@ -332,6 +332,11 @@ nanobot_cli/
 - **BaseExceptionGroup 安全** — `_dispatch()` 和 SSE 流式处理捕获 `BaseException`（而非仅 `Exception`），因为 MCP SDK 的 anyio 取消作用域清理可能抛出 `BaseExceptionGroup`，否则会导致 Agent 循环崩溃或 SSE 连接挂起。
 - **MCP 自动检测** — Agent 循环每 ~5 秒轮询配置文件 mtime，比较所有服务器字段（command、url、args、type、env、headers、tool_timeout、enabled_tools）以在 MCP 配置变更时触发自动热重载。
 - **SSRF 加固** — IPv4 映射的 IPv6 地址（如 `::ffff:127.0.0.1`）会被解包并检查 IPv4 封锁网络，防止通过映射表示绕过。
+- **MCP 连接失败清理** — `_connect_mcp` 在超时/失败时清理部分注册的工具，防止孤立工具导致混淆错误。
+- **MCP 状态准确性** — `get_mcp_status` 报告 `streamableHttp`（匹配实际传输协议）而非 `http`，并使用按服务器的连接推断（`connected and tools > 0`）而非单一全局标志。
+- **致命工具错误的会话完整性** — 工具结果在致命错误中断前始终追加到消息中，防止孤立的 `tool_calls` 缺少匹配 `tool` 响应导致会话损坏。
+- **流事件正确性** — `on_stream_end(resuming=True)` 仅在实际重试时调用，消除达到最大错误次数时的虚假双重调用。
+- **瞬态错误检测精度** — `_TRANSIENT_ERROR_MARKERS` 从宽泛子串（`"500"`、`"eof"`）收紧为特定短语（`"status 500"`、`"eof occurred"` 等），消除最多浪费 31 秒的误报重试。
 
 ## 安全
 
@@ -340,6 +345,9 @@ nanobot_cli/
 - **SSRF 防护** — Web 抓取和 Shell 命令执行异步 DNS 解析，阻止对私有/内网地址的请求
 - **Shell 防护** — `exec` 工具拦截 `rm -rf`、`dd`、`shutdown` 等危险模式和路径穿越；配合 `tools.restrictToWorkspace: true` 可获得更强隔离
 - **文件沙箱** — 设置 `tools.restrictToWorkspace: true` 将文件操作限制在工作区目录内
+- **SSRF 重定向验证失败关闭** — `validate_resolved_url` 在 DNS 失败、空主机名和解析错误时返回 `(False, error)`，匹配 `validate_url_target` 的失败关闭行为
+- **SSRF 流式防御** — `_fetch_readability` 使用 `httpx.stream()` 并在读取响应体前验证重定向目标，防止数据到达内部服务
+- **API Key 计时抗性** — API Key 比较使用 `hmac.compare_digest()` 进行常量时间比较，防止 REST 和 WebSocket 认证路径上的计时侧信道攻击
 
 ## 环境要求
 

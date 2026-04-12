@@ -325,18 +325,21 @@ class WebFetchTool(Tool):
         from readability import Document
 
         try:
-            r = await self._client().get(
-                url,
+            # Use streaming so we can validate the redirect target BEFORE
+            # reading the response body — prevents SSRF data exfiltration.
+            async with self._client().stream(
+                "GET", url,
                 headers={"User-Agent": USER_AGENT},
                 follow_redirects=True,
                 timeout=30.0,
-            )
-            r.raise_for_status()
+            ) as r:
+                from nanobot_cli.security.network import validate_resolved_url
+                redir_ok, redir_err = await validate_resolved_url(str(r.url))
+                if not redir_ok:
+                    return json.dumps({"error": f"Redirect blocked: {redir_err}", "url": url}, ensure_ascii=False)
 
-            from nanobot_cli.security.network import validate_resolved_url
-            redir_ok, redir_err = await validate_resolved_url(str(r.url))
-            if not redir_ok:
-                return json.dumps({"error": f"Redirect blocked: {redir_err}", "url": url}, ensure_ascii=False)
+                await r.aread()
+                r.raise_for_status()
 
             ctype = r.headers.get("content-type", "")
             if ctype.startswith("image/"):

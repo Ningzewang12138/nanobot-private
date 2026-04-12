@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import uuid
 import weakref
@@ -233,7 +234,7 @@ def create_app(agent_loop, session_manager, api_config=None, bus=None) -> FastAP
     async def _require_auth(key: str | None = Security(_key_header)) -> None:
         if not cfg.api_key:
             return  # auth disabled — warn was emitted at startup
-        if not key or key != cfg.api_key:
+        if not key or not hmac.compare_digest(key, cfg.api_key):
             raise HTTPException(status_code=401, detail="Invalid or missing API key")
 
     # ------------------------------------------------------------------
@@ -493,7 +494,7 @@ def create_app(agent_loop, session_manager, api_config=None, bus=None) -> FastAP
         api_key: str | None = Query(default=None, alias="api_key"),
     ):
         # Auth: check query-param api_key when a server key is configured.
-        if cfg.api_key and api_key != cfg.api_key:
+        if cfg.api_key and (not api_key or not hmac.compare_digest(api_key, cfg.api_key)):
             await websocket.close(code=4001, reason="Unauthorized")
             return
 

@@ -169,13 +169,9 @@ class AgentRunner:
                 tool_events.extend(new_events)
                 context.tool_results = list(results)
                 context.tool_events = list(new_events)
-                if fatal_error is not None:
-                    error = f"Error: {type(fatal_error).__name__}: {fatal_error}"
-                    stop_reason = "tool_error"
-                    context.error = error
-                    context.stop_reason = stop_reason
-                    await hook.after_iteration(context)
-                    break
+                # Always append tool results so every tool_call has a matching
+                # role:"tool" message — prevents session corruption when the
+                # history is persisted and later sent to the provider.
                 for tool_call, result in zip(response.tool_calls, results):
                     messages.append({
                         "role": "tool",
@@ -183,6 +179,13 @@ class AgentRunner:
                         "name": tool_call.name,
                         "content": result,
                     })
+                if fatal_error is not None:
+                    error = f"Error: {type(fatal_error).__name__}: {fatal_error}"
+                    stop_reason = "tool_error"
+                    context.error = error
+                    context.stop_reason = stop_reason
+                    await hook.after_iteration(context)
+                    break
                 consecutive_llm_errors = 0
                 consecutive_length_truncations = 0
                 context_overflow_retries = 0
@@ -191,10 +194,6 @@ class AgentRunner:
 
             clean = hook.finalize_content(context, response.content)
             if response.finish_reason == "error":
-                # Signal resuming=True so the renderer resets for the next attempt.
-                if hook.wants_streaming():
-                    await hook.on_stream_end(context, resuming=True)
-
                 err_detail = clean or _DEFAULT_ERROR_MESSAGE
 
                 # --- Context overflow recovery: compact and retry without
@@ -202,6 +201,8 @@ class AgentRunner:
                 if _is_context_overflow_error(err_detail):
                     context_overflow_retries += 1
                     if context_overflow_retries <= _MAX_CONTEXT_OVERFLOW_RETRIES:
+                        if hook.wants_streaming():
+                            await hook.on_stream_end(context, resuming=True)
                         logger.warning(
                             "Context overflow detected (attempt {}/{}), "
                             "compacting messages and retrying",
@@ -233,6 +234,10 @@ class AgentRunner:
                     context.stop_reason = stop_reason
                     await hook.after_iteration(context)
                     break
+
+                # Will retry — signal resuming=True so renderer resets.
+                if hook.wants_streaming():
+                    await hook.on_stream_end(context, resuming=True)
 
                 # Inject the error as a user message so the LLM can adjust and retry.
                 recovery_msg = (

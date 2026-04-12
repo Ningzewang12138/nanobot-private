@@ -72,15 +72,15 @@ async def validate_url_target(url: str) -> tuple[bool, str]:
 
 
 async def validate_resolved_url(url: str) -> tuple[bool, str]:
-    """Validate an already-fetched URL (e.g. after redirect). Only checks the IP, skips DNS."""
+    """Validate an already-fetched URL (e.g. after redirect). Fail-closed: blocks on any error."""
     try:
         p = urlparse(url)
     except Exception:
-        return True, ""
+        return False, "Cannot parse redirect URL"
 
     hostname = p.hostname
     if not hostname:
-        return True, ""
+        return False, "Redirect target has no hostname"
 
     try:
         addr = ipaddress.ip_address(hostname)
@@ -93,7 +93,7 @@ async def validate_resolved_url(url: str) -> tuple[bool, str]:
                 socket.getaddrinfo, hostname, None, socket.AF_UNSPEC, socket.SOCK_STREAM
             )
         except socket.gaierror:
-            return True, ""
+            return False, f"Cannot resolve redirect target: {hostname}"
         for info in infos:
             try:
                 addr = ipaddress.ip_address(info[4][0])

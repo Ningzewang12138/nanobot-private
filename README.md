@@ -332,6 +332,11 @@ nanobot_cli/
 - **BaseExceptionGroup safety** — `_dispatch()` and SSE streaming catch `BaseException` (not just `Exception`) because MCP SDK's anyio cancel-scope cleanup can raise `BaseExceptionGroup`, which would otherwise crash the agent loop or hang SSE connections.
 - **MCP auto-detection** — the agent loop polls config file mtime every ~5 seconds, comparing all server fields (command, url, args, type, env, headers, tool_timeout, enabled_tools) to trigger automatic hot-reload when MCP configuration changes.
 - **SSRF hardening** — IPv4-mapped IPv6 addresses (e.g. `::ffff:127.0.0.1`) are unwrapped and checked against IPv4 blocked networks, preventing bypass via mapped representations.
+- **MCP connection failure cleanup** — `_connect_mcp` cleans up partially-registered tools on timeout/failure, preventing orphaned tools that caused confusing errors.
+- **MCP status accuracy** — `get_mcp_status` reports `streamableHttp` (matching actual transport) and uses per-server connected inference (`connected and tools > 0`) instead of a single global flag.
+- **Fatal tool error session integrity** — tool results are always appended to messages before breaking on fatal error, preventing session corruption from orphaned `tool_calls` without matching `tool` responses.
+- **Stream event correctness** — `on_stream_end(resuming=True)` is only called when a retry will actually follow, eliminating spurious double-calls when max errors is reached.
+- **Transient error detection precision** — `_TRANSIENT_ERROR_MARKERS` tightened from broad substrings (`"500"`, `"eof"`) to specific phrases (`"status 500"`, `"eof occurred"`, etc.), eliminating false-positive retries that wasted up to 31 seconds.
 
 ## Security
 
@@ -340,6 +345,9 @@ nanobot_cli/
 - **SSRF protection** — web fetch and shell commands perform async DNS resolution to block requests to private/internal addresses
 - **Shell guards** — the `exec` tool blocks patterns like `rm -rf`, `dd`, `shutdown`, and path traversal; combine with `tools.restrictToWorkspace: true` for stronger isolation
 - **File sandboxing** — set `tools.restrictToWorkspace: true` to confine file operations to the workspace directory
+- **SSRF redirect validation fail-closed** — `validate_resolved_url` returns `(False, error)` on DNS failures, empty hostnames, and parse errors, matching the fail-closed behavior of `validate_url_target`
+- **SSRF streaming defense** — `_fetch_readability` uses `httpx.stream()` and validates the redirect target before reading the response body, preventing data from reaching internal services
+- **API key timing resistance** — API key comparison uses `hmac.compare_digest()` for constant-time comparison, preventing timing side-channel attacks on both REST and WebSocket auth paths
 
 ## Requirements
 

@@ -221,10 +221,17 @@ class AgentLoop:
                 self._mcp_connected = True
             except asyncio.TimeoutError:
                 logger.error("MCP server connection timed out after 30 s")
+                # Clean up partially-registered tools from the failed attempt
+                for n in list(self.tools.tool_names):
+                    if n.startswith("mcp_"):
+                        self.tools.unregister(n)
                 self._close_mcp_stack_bg(self._mcp_stack)
                 self._mcp_stack = None
             except BaseException as e:
                 logger.error("Failed to connect MCP servers (will retry next message): {}", e)
+                for n in list(self.tools.tool_names):
+                    if n.startswith("mcp_"):
+                        self.tools.unregister(n)
                 self._close_mcp_stack_bg(self._mcp_stack)
                 self._mcp_stack = None
 
@@ -656,14 +663,14 @@ class AgentLoop:
             elif cfg.command:
                 transport = "stdio"
             elif cfg.url:
-                transport = "sse" if cfg.url.rstrip("/").endswith("/sse") else "http"
+                transport = "sse" if cfg.url.rstrip("/").endswith("/sse") else "streamableHttp"
             else:
                 transport = "unknown"
             servers.append({
                 "name": name,
                 "transport": transport,
                 "endpoint": cfg.command or cfg.url or "",
-                "connected": self._mcp_connected,
+                "connected": self._mcp_connected and len(tools) > 0,
                 "tools_count": len(tools),
                 "tools": tools,
             })

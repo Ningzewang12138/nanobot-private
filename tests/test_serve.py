@@ -816,9 +816,29 @@ class TestAgentRunnerErrorRecovery:
         """Extended _TRANSIENT_ERROR_MARKERS should cover common network errors."""
         from nanobot_cli.providers.base import LLMProvider
 
-        for keyword in ("getaddrinfo", "connection reset", "ssl", "dns", "quota", "eof"):
-            assert LLMProvider._is_transient_error(f"Error calling LLM: {keyword} failed"), \
-                f"'{keyword}' should be recognised as transient"
+        # Use realistic error strings that match tightened markers
+        realistic_errors = (
+            "getaddrinfo failed",
+            "connection reset by peer",
+            "ssl error: certificate verify failed",
+            "dns resolution failed",
+            "quota exceeded for model",
+            "eof occurred in violation of protocol",
+        )
+        for err in realistic_errors:
+            assert LLMProvider._is_transient_error(f"Error calling LLM: {err}"), \
+                f"'{err}' should be recognised as transient"
+
+        # Verify that bare words that previously caused false positives
+        # are no longer misclassified
+        false_positive_strings = (
+            "maximum allowed length is 4500",
+            "invalid use thereof",
+            "you have 500 credits remaining",
+        )
+        for err in false_positive_strings:
+            assert not LLMProvider._is_transient_error(err), \
+                f"'{err}' should NOT be classified as transient"
 
 
 # ===========================================================================
