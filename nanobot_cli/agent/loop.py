@@ -17,7 +17,7 @@ from loguru import logger
 from nanobot_cli.agent.context import ContextBuilder
 from nanobot_cli.agent.hook import AgentHook, AgentHookContext
 from nanobot_cli.agent.memory import MemoryConsolidator
-from nanobot_cli.agent.runner import AgentRunSpec, AgentRunner
+from nanobot_cli.agent.runner import AgentRunResult, AgentRunSpec, AgentRunner
 from nanobot_cli.agent.subagent import SubagentManager
 from nanobot_cli.agent.tools.cron import CronTool
 from nanobot_cli.agent.tools.message import MessageTool
@@ -50,6 +50,9 @@ class AgentLoopFacade(Protocol):
     def last_usage(self) -> dict[str, int]: ...
     def cancel_session_tasks(self, session_key: str) -> list[asyncio.Task]: ...
     def schedule_background(self, coro) -> None: ...
+    async def reload_mcp(self, mcp_servers: dict | None = None) -> dict: ...
+    def get_mcp_status(self) -> list[dict]: ...
+    async def check_mcp_config(self) -> bool: ...
 
 
 def create_base_tools(
@@ -104,8 +107,10 @@ class AgentLoop:
         workspace: Path,
         model: str | None = None,
         max_iterations: int = 40,
-        max_auto_continuations: int = 2,
+        max_auto_continuations: int = 0,
+        auto_continuation_timeout: int = 600,
         context_window_tokens: int = 65_536,
+        context_compact_threshold: float = 0.75,
         web_search_config: WebSearchConfig | None = None,
         web_proxy: str | None = None,
         exec_config: ExecToolConfig | None = None,
@@ -123,7 +128,9 @@ class AgentLoop:
         self.model = model or provider.get_default_model()
         self.max_iterations = max_iterations
         self._max_auto_continuations = max_auto_continuations
+        self._auto_continuation_timeout = auto_continuation_timeout
         self.context_window_tokens = context_window_tokens
+        self._context_compact_threshold = context_compact_threshold
         self.web_search_config = web_search_config or WebSearchConfig()
         self.web_proxy = web_proxy
         self.exec_config = exec_config or ExecToolConfig()
@@ -152,6 +159,8 @@ class AgentLoop:
         self._mcp_stack: AsyncExitStack | None = None
         self._mcp_connected = False
         self._mcp_lock = asyncio.Lock()  # F7: replace boolean flag with proper lock
+        self._mcp_config_mtime: float = 0.0  # last-seen config mtime for auto-reload
+        self._mcp_check_counter: int = 0  # throttle config checks in run() loop
         self._active_tasks: dict[str, list[asyncio.Task]] = {}  # session_key -> tasks
         self._background_tasks: set[asyncio.Task] = set()  # F8: set for safe discard
         self._session_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()  # F5
@@ -205,16 +214,19 @@ class AgentLoop:
             try:
                 self._mcp_stack = AsyncExitStack()
                 await self._mcp_stack.__aenter__()
-                await connect_mcp_servers(self._mcp_servers, self.tools, self._mcp_stack)
+                await asyncio.wait_for(
+                    connect_mcp_servers(self._mcp_servers, self.tools, self._mcp_stack),
+                    timeout=30.0,
+                )
                 self._mcp_connected = True
+            except asyncio.TimeoutError:
+                logger.error("MCP server connection timed out after 30 s")
+                self._close_mcp_stack_bg(self._mcp_stack)
+                self._mcp_stack = None
             except BaseException as e:
                 logger.error("Failed to connect MCP servers (will retry next message): {}", e)
-                if self._mcp_stack:
-                    try:
-                        await self._mcp_stack.aclose()
-                    except Exception:
-                        pass
-                    self._mcp_stack = None
+                self._close_mcp_stack_bg(self._mcp_stack)
+                self._mcp_stack = None
 
     def _set_tool_context(self, channel: str, chat_id: str, message_id: str | None = None) -> None:
         """Update context for all tools that need routing info (F30: typed dispatch)."""
@@ -242,6 +254,89 @@ class AgentLoop:
                 return tc.name
             return f'{tc.name}("{val[:40]}…")' if len(val) > 40 else f'{tc.name}("{val}")'
         return ", ".join(_fmt(tc) for tc in tool_calls)
+
+    def _compact_for_continuation(self, messages: list[dict]) -> list[dict]:
+        """Compact messages between auto-continuation rounds.
+
+        Keeps the system prompt and the most recent tool-call rounds intact,
+        replacing older tool results with compact placeholders to free token
+        budget for the next continuation round.
+        """
+        from nanobot_cli.utils.helpers import estimate_prompt_tokens
+
+        budget = self.context_window_tokens
+        if budget <= 0:
+            return list(messages)
+
+        estimated = estimate_prompt_tokens(messages)
+        target = int(budget * self._context_compact_threshold)
+
+        if estimated <= target:
+            return list(messages)
+
+        # Phase 1: compact old tool results (keep last 5 rounds)
+        keep_recent = 5
+        round_starts = [
+            i for i, m in enumerate(messages)
+            if m.get("role") == "assistant" and m.get("tool_calls")
+        ]
+        compact_before = round_starts[-keep_recent] if len(round_starts) > keep_recent else 0
+
+        result: list[dict] = []
+        for i, msg in enumerate(messages):
+            if msg.get("role") == "tool" and i < compact_before:
+                content = msg.get("content", "")
+                clen = len(content) if isinstance(content, str) else len(str(content))
+                if clen > 80:
+                    result.append({**msg, "content": f"[compacted: {clen} chars]"})
+                    continue
+            result.append(msg)
+
+        # Phase 2: if still over budget, drop complete rounds from oldest.
+        # Cut only at round boundaries to preserve tool_call_id correspondence.
+        estimated_after_p1 = estimate_prompt_tokens(result)
+        if estimated_after_p1 > target:
+            new_round_starts = [
+                i for i, m in enumerate(result)
+                if m.get("role") == "assistant" and m.get("tool_calls")
+            ]
+            # Keep at least the last 3 rounds
+            min_keep = min(3, len(new_round_starts))
+            best_cut = 0
+            for ri in range(len(new_round_starts) - min_keep):
+                best_cut = new_round_starts[ri + 1]
+                probe_sys = [m for m in result[:best_cut] if m.get("role") == "system"]
+                if estimate_prompt_tokens(probe_sys + result[best_cut:]) <= target:
+                    break
+
+            if best_cut > 0:
+                # Preserve system messages and the first user message (the
+                # original task request) so the agent retains task context.
+                preserved = []
+                first_user_kept = False
+                for m in result[:best_cut]:
+                    if m.get("role") == "system":
+                        preserved.append(m)
+                    elif m.get("role") == "user" and not first_user_kept:
+                        preserved.append(m)
+                        first_user_kept = True
+                dropped = best_cut - len(preserved)
+                summary_msg = {
+                    "role": "system",
+                    "content": (
+                        f"[Context compacted: {dropped} earlier messages were "
+                        f"removed to stay within the context window. "
+                        f"The conversation continues below.]"
+                    ),
+                }
+                result = preserved + [summary_msg] + result[best_cut:]
+
+        logger.info(
+            "Continuation compaction: {} -> {} messages (est. {} -> {} tokens)",
+            len(messages), len(result),
+            estimated_after_p1, estimate_prompt_tokens(result),
+        )
+        return result
 
     async def _run_agent_loop(
         self,
@@ -299,13 +394,17 @@ class AgentLoop:
             def finalize_content(self, context: AgentHookContext, content: str | None) -> str | None:
                 return agent._strip_think(content)
 
-        # Fix 2: auto-continuation loop.  When max_iterations is reached we
-        # inject a "please continue" user message and re-run up to
-        # _max_auto_continuations times before giving up.
+        # Smart auto-continuation loop.  When max_iterations is reached we
+        # compact the context and re-run.  max_auto_continuations=0 means
+        # unlimited (bounded only by auto_continuation_timeout).
         all_tools_used: list[str] = []
         current_messages = initial_messages
+        result: AgentRunResult | None = None
+        continuation_start = time.time()
 
-        for continuation in range(1 + self._max_auto_continuations):
+        # Upper bound for the loop: 0 means unlimited (use timeout only).
+        max_rounds = (1 + self._max_auto_continuations) if self._max_auto_continuations > 0 else 999
+        for continuation in range(max_rounds):
             result = await self.runner.run(AgentRunSpec(
                 initial_messages=current_messages,
                 tools=self.tools,
@@ -315,6 +414,7 @@ class AgentLoop:
                 error_message="Sorry, I encountered an error calling the AI model.",
                 concurrent_tools=True,
                 context_window_tokens=self.context_window_tokens,
+                context_compact_threshold=self._context_compact_threshold,
             ))
             all_tools_used.extend(result.tools_used)
             self._last_usage = result.usage
@@ -323,28 +423,45 @@ class AgentLoop:
                 break
 
             logger.warning("Max iterations ({}) reached", self.max_iterations)
-            if continuation >= self._max_auto_continuations:
+
+            # Check timeout safety valve
+            elapsed = time.time() - continuation_start
+            if self._auto_continuation_timeout > 0 and elapsed >= self._auto_continuation_timeout:
+                logger.warning(
+                    "Auto-continuation timeout ({:.0f}s) reached after {} rounds",
+                    elapsed, continuation + 1,
+                )
+                break
+
+            # Check hard limit (if configured)
+            if self._max_auto_continuations > 0 and continuation >= self._max_auto_continuations:
                 logger.warning(
                     "Auto-continuation limit ({}) exhausted",
                     self._max_auto_continuations,
                 )
                 break
 
-            logger.info(
-                "Auto-continuing after max_iterations ({}/{})",
-                continuation + 1,
-                self._max_auto_continuations,
-            )
-            current_messages = result.messages + [
-                {
-                    "role": "user",
-                    "content": (
-                        "[System: The previous execution reached its iteration limit. "
-                        "Please continue the task from where you left off.]"
-                    ),
-                }
-            ]
+            # Compact context before continuing to free up token budget
+            current_messages = self._compact_for_continuation(result.messages)
+            tools_summary = ", ".join(set(result.tools_used[-10:])) if result.tools_used else "none"
+            current_messages.append({
+                "role": "user",
+                "content": (
+                    f"[System: The previous execution reached its iteration limit "
+                    f"({self.max_iterations} tool calls). Tools used recently: {tools_summary}. "
+                    f"Elapsed: {elapsed:.0f}s. "
+                    "Please continue the task from where you left off. "
+                    "Do not repeat completed steps.]"
+                ),
+            })
 
+            logger.info(
+                "Auto-continuing after max_iterations (round {}, {:.0f}s elapsed)",
+                continuation + 1, elapsed,
+            )
+
+        if result is None:
+            return "I could not process the request.", [], initial_messages
         if result.stop_reason == "error":
             logger.error("LLM returned error: {}", (result.final_content or "")[:200])
         return result.final_content, all_tools_used, result.messages
@@ -353,12 +470,26 @@ class AgentLoop:
         """Run the agent loop, dispatching messages as tasks to stay responsive to /stop."""
         self._running = True
         await self._connect_mcp()
+        # Snapshot initial config mtime so auto-reload doesn't fire immediately.
+        try:
+            from nanobot_cli.config.loader import get_config_path
+            self._mcp_config_mtime = get_config_path().stat().st_mtime
+        except OSError:
+            pass
         logger.info("Agent loop started")
 
         while self._running:
             try:
                 msg = await asyncio.wait_for(self.bus.consume_inbound(), timeout=1.0)
             except asyncio.TimeoutError:
+                # Idle tick — check config for MCP changes every ~5 s.
+                self._mcp_check_counter += 1
+                if self._mcp_check_counter >= 5:
+                    self._mcp_check_counter = 0
+                    try:
+                        await self._maybe_auto_reload_mcp()
+                    except Exception:
+                        logger.debug("MCP auto-reload check failed", exc_info=True)
                 continue
             except asyncio.CancelledError:
                 # Preserve real task cancellation so shutdown can complete cleanly.
@@ -419,25 +550,56 @@ class AgentLoop:
                         ))
                         stream_segment += 1
 
+                t0 = time.monotonic()
                 response = await self._process_message(
                     msg, on_stream=on_stream, on_stream_end=on_stream_end,
                 )
+                elapsed_ms = int((time.monotonic() - t0) * 1000)
                 if response is not None:
+                    response.metadata["_elapsed_ms"] = elapsed_ms
                     await self.bus.publish_outbound(response)
                 elif msg.channel == "cli":
+                    meta = dict(msg.metadata or {})
+                    meta["_elapsed_ms"] = elapsed_ms
                     await self.bus.publish_outbound(OutboundMessage(
                         channel=msg.channel, chat_id=msg.chat_id,
-                        content="", metadata=msg.metadata or {},
+                        content="", metadata=meta,
                     ))
             except asyncio.CancelledError:
                 logger.info("Task cancelled for session {}", msg.session_key)
                 raise
-            except Exception:
+            except BaseException as exc:
+                # Catch BaseException (not just Exception) because MCP SDK's
+                # anyio cancel-scope cleanup can raise BaseExceptionGroup.
                 logger.exception("Error processing message for session {}", msg.session_key)
-                await self.bus.publish_outbound(OutboundMessage(
-                    channel=msg.channel, chat_id=msg.chat_id,
-                    content="Sorry, I encountered an error.",
-                ))
+                try:
+                    await self.bus.publish_outbound(OutboundMessage(
+                        channel=msg.channel, chat_id=msg.chat_id,
+                        content="Sorry, I encountered an error.",
+                    ))
+                except Exception:
+                    pass
+                if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                    raise
+
+    def _close_mcp_stack_bg(self, stack: AsyncExitStack | None) -> None:
+        """Fire-and-forget close of an MCP exit stack.
+
+        Never awaits, never cancels — the cleanup task runs in the background
+        until it finishes on its own.  This avoids *all* event-loop corruption
+        from anyio cancel-scope teardown on Windows.
+        """
+        if stack is None:
+            return
+
+        async def _do_close() -> None:
+            try:
+                await stack.aclose()
+            except BaseException:
+                pass
+
+        task = asyncio.create_task(_do_close())
+        task.add_done_callback(lambda _t: None)  # suppress "exception not retrieved"
 
     async def close_mcp(self) -> None:
         """Drain pending background archives, then close MCP connections."""
@@ -446,10 +608,174 @@ class AgentLoop:
             self._background_tasks.clear()
         if self._mcp_stack:
             try:
-                await self._mcp_stack.aclose()
-            except (RuntimeError, BaseExceptionGroup):
-                pass  # MCP SDK cancel scope cleanup is noisy but harmless
+                await asyncio.wait_for(self._mcp_stack.aclose(), timeout=8.0)
+            except BaseException:
+                pass
             self._mcp_stack = None
+
+    async def reload_mcp(self, mcp_servers: dict | None = None) -> dict:
+        """Disconnect current MCP servers and reconnect with updated config.
+
+        Old stack is closed fire-and-forget so it never blocks.
+        New connection has a 30 s timeout.
+        """
+        async with self._mcp_lock:
+            old_tools = [n for n in self.tools.tool_names if n.startswith("mcp_")]
+            for name in old_tools:
+                self.tools.unregister(name)
+
+            # Fire-and-forget: close old stack in background, never block.
+            self._close_mcp_stack_bg(self._mcp_stack)
+            self._mcp_stack = None
+            self._mcp_connected = False
+
+            if mcp_servers is not None:
+                self._mcp_servers = mcp_servers
+
+            if not self._mcp_servers:
+                return {
+                    "status": "ok", "servers": [],
+                    "tools_registered": 0, "tools_removed": len(old_tools),
+                }
+
+            from nanobot_cli.agent.tools.mcp import connect_mcp_servers
+
+            try:
+                self._mcp_stack = AsyncExitStack()
+                await self._mcp_stack.__aenter__()
+                await asyncio.wait_for(
+                    connect_mcp_servers(self._mcp_servers, self.tools, self._mcp_stack),
+                    timeout=30.0,
+                )
+                self._mcp_connected = True
+            except asyncio.TimeoutError:
+                logger.error("MCP reconnection timed out after 30 s")
+                # Clean up partially-registered tools from the failed attempt
+                for n in list(self.tools.tool_names):
+                    if n.startswith("mcp_"):
+                        self.tools.unregister(n)
+                self._close_mcp_stack_bg(self._mcp_stack)
+                self._mcp_stack = None
+                return {
+                    "status": "error",
+                    "error": "Connection timed out (30 s)",
+                    "tools_removed": len(old_tools),
+                }
+            except BaseException as e:
+                logger.error("Failed to reconnect MCP servers: {}", e)
+                for n in list(self.tools.tool_names):
+                    if n.startswith("mcp_"):
+                        self.tools.unregister(n)
+                self._close_mcp_stack_bg(self._mcp_stack)
+                self._mcp_stack = None
+                return {"status": "error", "error": str(e), "tools_removed": len(old_tools)}
+
+            new_tools = [n for n in self.tools.tool_names if n.startswith("mcp_")]
+            return {
+                "status": "ok",
+                "servers": list(self._mcp_servers.keys()),
+                "tools_registered": len(new_tools),
+                "tools_removed": len(old_tools),
+            }
+
+    def get_mcp_status(self) -> list[dict]:
+        """Return current MCP server connection status."""
+        servers = []
+        for name, cfg in self._mcp_servers.items():
+            tools = [n for n in self.tools.tool_names if n.startswith(f"mcp_{name}_")]
+            if cfg.type:
+                transport = cfg.type
+            elif cfg.command:
+                transport = "stdio"
+            elif cfg.url:
+                transport = "sse" if cfg.url.rstrip("/").endswith("/sse") else "http"
+            else:
+                transport = "unknown"
+            servers.append({
+                "name": name,
+                "transport": transport,
+                "endpoint": cfg.command or cfg.url or "",
+                "connected": self._mcp_connected,
+                "tools_count": len(tools),
+                "tools": tools,
+            })
+        return servers
+
+    async def _maybe_auto_reload_mcp(self) -> None:
+        """Check if config.json changed and auto-reload MCP servers if needed.
+
+        Called from the run() idle loop every ~5 s.  Compares the mcp_servers
+        section of the current config with what's loaded — if different, triggers
+        a background reload so tools stay in sync without manual /mcp reload.
+        """
+        from nanobot_cli.config.loader import get_config_path, load_config
+
+        config_path = get_config_path()
+        try:
+            mtime = config_path.stat().st_mtime
+        except OSError:
+            return
+        if mtime == self._mcp_config_mtime:
+            return  # file unchanged
+        self._mcp_config_mtime = mtime
+
+        try:
+            config = load_config(config_path)
+        except Exception:
+            return
+
+        new_servers = config.tools.mcp_servers
+        # Quick comparison: same keys and same command/url per server?
+        old_keys = set(self._mcp_servers.keys()) if self._mcp_servers else set()
+        new_keys = set(new_servers.keys()) if new_servers else set()
+        if old_keys == new_keys:
+            changed = False
+            for k in old_keys:
+                old_cfg = self._mcp_servers[k]
+                new_cfg = new_servers[k]
+                if (old_cfg.command != new_cfg.command or old_cfg.url != new_cfg.url
+                        or old_cfg.args != new_cfg.args or old_cfg.type != new_cfg.type
+                        or old_cfg.enabled_tools != new_cfg.enabled_tools):
+                    changed = True
+                    break
+            if not changed:
+                return
+
+        logger.info(
+            "Config change detected — auto-reloading MCP servers (old: {}, new: {})",
+            sorted(old_keys), sorted(new_keys),
+        )
+        result = await self.reload_mcp(new_servers)
+        if result["status"] == "ok":
+            logger.info(
+                "MCP auto-reload complete: {} tools registered from {}",
+                result["tools_registered"],
+                ", ".join(result.get("servers", [])) or "(none)",
+            )
+        else:
+            logger.error("MCP auto-reload failed: {}", result.get("error", "unknown"))
+
+    async def check_mcp_config(self) -> bool:
+        """Public API: check config file and reload MCP if changed.
+
+        Called from API endpoints (e.g. GET /mcp/servers) so the response
+        always reflects the latest config on disk, without waiting for the
+        background polling cycle.  Returns True if a reload was triggered.
+        """
+        from nanobot_cli.config.loader import get_config_path
+
+        try:
+            mtime = get_config_path().stat().st_mtime
+        except OSError:
+            return False
+        if mtime == self._mcp_config_mtime:
+            return False
+        try:
+            await self._maybe_auto_reload_mcp()
+        except Exception:
+            logger.debug("MCP config check failed", exc_info=True)
+            return False
+        return True
 
     def schedule_background(self, coro) -> None:
         """Schedule a coroutine as a tracked background task (drained on shutdown)."""
@@ -670,9 +996,16 @@ class AgentLoop:
         on_stream_end: Callable[..., Awaitable[None]] | None = None,
     ) -> OutboundMessage | None:
         """Process a message directly and return the outbound payload."""
+        t0 = time.monotonic()
+        # Detect config changes so tool list is always up-to-date.
+        await self.check_mcp_config()
         await self._connect_mcp()
         msg = InboundMessage(channel=channel, sender_id="user", chat_id=chat_id, content=content)
-        return await self._process_message(
+        result = await self._process_message(
             msg, session_key=session_key, on_progress=on_progress,
             on_stream=on_stream, on_stream_end=on_stream_end,
         )
+        elapsed_ms = int((time.monotonic() - t0) * 1000)
+        if result is not None:
+            result.metadata["_elapsed_ms"] = elapsed_ms
+        return result

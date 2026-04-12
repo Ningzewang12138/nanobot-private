@@ -193,7 +193,7 @@ class OpenAICompatProvider(LLMProvider):
         return hashlib.sha1(tool_call_id.encode()).hexdigest()[:9]
 
     def _sanitize_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Strip non-standard keys, normalize tool_call IDs."""
+        """Strip non-standard keys, normalize tool_call IDs, stringify list content for tool messages."""
         sanitized = LLMProvider._sanitize_request_messages(messages, _ALLOWED_MSG_KEYS)
         id_map: dict[str, str] = {}
 
@@ -203,6 +203,22 @@ class OpenAICompatProvider(LLMProvider):
             return id_map.setdefault(value, self._normalize_tool_call_id(value))
 
         for clean in sanitized:
+            # OpenAI API requires tool message content to be a string.
+            # Image/multimodal tool results come as list of content blocks — flatten them.
+            if clean.get("role") == "tool" and isinstance(clean.get("content"), list):
+                parts = []
+                for block in clean["content"]:
+                    if isinstance(block, dict):
+                        if block.get("type") == "text":
+                            parts.append(block.get("text", ""))
+                        elif block.get("type") == "image_url":
+                            parts.append("(image content omitted)")
+                        else:
+                            parts.append(str(block))
+                    else:
+                        parts.append(str(block))
+                clean["content"] = "\n".join(parts) if parts else "(empty)"
+
             if isinstance(clean.get("tool_calls"), list):
                 normalized = []
                 for tc in clean["tool_calls"]:

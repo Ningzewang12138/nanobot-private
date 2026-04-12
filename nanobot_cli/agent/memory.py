@@ -372,6 +372,12 @@ class MemoryConsolidator:
                 if not await self.consolidate_messages(chunk):
                     return
                 session.last_consolidated = end_idx
+                # Trim already-consolidated messages to bound memory usage.
+                if session.last_consolidated > 0:
+                    trimmed = session.last_consolidated
+                    session.messages = session.messages[trimmed:]
+                    session.last_consolidated = 0
+                    logger.debug("Trimmed {} consolidated messages from {}", trimmed, session.key)
                 self.sessions.save(session)
 
                 estimated, source = self.estimate_session_prompt_tokens(session)

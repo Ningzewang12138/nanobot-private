@@ -388,7 +388,10 @@ def _build_agent_loop(
         workspace=cfg.workspace_path,
         model=cfg.agents.defaults.model,
         max_iterations=cfg.agents.defaults.max_tool_iterations,
+        max_auto_continuations=cfg.agents.defaults.max_auto_continuations,
+        auto_continuation_timeout=cfg.agents.defaults.auto_continuation_timeout,
         context_window_tokens=cfg.agents.defaults.context_window_tokens,
+        context_compact_threshold=cfg.agents.defaults.context_compact_threshold,
         web_search_config=cfg.tools.web.search,
         web_proxy=cfg.tools.web.proxy or None,
         exec_config=cfg.tools.exec,
@@ -475,6 +478,9 @@ def agent(
                     render_markdown=markdown,
                     metadata=response.metadata if response else None,
                 )
+            elapsed_ms = (response.metadata or {}).get("_elapsed_ms") if response else None
+            if elapsed_ms is not None:
+                _make_console().print(f"  [dim]({elapsed_ms / 1000:.1f}s)[/dim]")
             await agent_loop.close_mcp()
 
         asyncio.run(run_once())
@@ -509,13 +515,20 @@ def agent(
             turn_done = asyncio.Event()
             turn_done.set()
             turn_response: list[tuple[str, dict]] = []
+            turn_elapsed_ms: int | None = None
             renderer: StreamRenderer | None = None
 
             async def _consume_outbound():
+                nonlocal renderer, turn_elapsed_ms
                 while True:
                     try:
                         msg = await asyncio.wait_for(bus.consume_outbound(), timeout=1.0)
+                    except asyncio.TimeoutError:
+                        continue
+                    except asyncio.CancelledError:
+                        break
 
+                    try:
                         if msg.metadata.get("_stream_delta"):
                             if renderer:
                                 await renderer.on_delta(msg.content)
@@ -527,6 +540,14 @@ def agent(
                                 )
                             continue
                         if msg.metadata.get("_streamed"):
+                            # If the renderer never streamed any visible content
+                            # (e.g., LLM errors after tool calls), show the final
+                            # content as a regular response instead of discarding it.
+                            turn_elapsed_ms = msg.metadata.get("_elapsed_ms")
+                            if renderer and not renderer.streamed and msg.content:
+                                await renderer.close()
+                                renderer = None
+                                turn_response.append((msg.content, dict(msg.metadata or {})))
                             turn_done.set()
                             continue
 
@@ -537,6 +558,7 @@ def agent(
                         if not turn_done.is_set():
                             if msg.content:
                                 turn_response.append((msg.content, dict(msg.metadata or {})))
+                            turn_elapsed_ms = (msg.metadata or {}).get("_elapsed_ms")
                             turn_done.set()
                         elif msg.content:
                             await _print_interactive_response(
@@ -544,11 +566,14 @@ def agent(
                                 render_markdown=markdown,
                                 metadata=msg.metadata,
                             )
-
-                    except asyncio.TimeoutError:
-                        continue
                     except asyncio.CancelledError:
                         break
+                    except Exception:
+                        # Never let a rendering error crash the consumer loop;
+                        # unset turn_done would hang the CLI forever.
+                        logger.exception("Error processing outbound message")
+                        if not turn_done.is_set():
+                            turn_done.set()
 
             outbound_task = asyncio.create_task(_consume_outbound())
 
@@ -568,6 +593,7 @@ def agent(
 
                         turn_done.clear()
                         turn_response.clear()
+                        turn_elapsed_ms = None
                         renderer = StreamRenderer(render_markdown=markdown)
 
                         await bus.publish_inbound(InboundMessage(
@@ -580,6 +606,10 @@ def agent(
 
                         await turn_done.wait()
 
+                        elapsed_ms = turn_elapsed_ms
+                        if not elapsed_ms and turn_response:
+                            elapsed_ms = turn_response[0][1].get("_elapsed_ms")
+
                         if turn_response:
                             content, meta = turn_response[0]
                             if content and not meta.get("_streamed"):
@@ -590,6 +620,9 @@ def agent(
                                 )
                         elif renderer and not renderer.streamed:
                             await renderer.close()
+
+                        if elapsed_ms is not None:
+                            _make_console().print(f"  [dim]({elapsed_ms / 1000:.1f}s)[/dim]")
                     except KeyboardInterrupt:
                         _restore_terminal()
                         console.print("\nGoodbye!")
@@ -667,6 +700,8 @@ def serve(
 @app.command()
 def status():
     """Show nanobot-cli status."""
+    import time as _time
+
     from nanobot_cli.config.loader import get_config_path, load_config
 
     config_path = get_config_path()
@@ -683,7 +718,8 @@ def status():
     if config_path.exists():
         from nanobot_cli.providers.registry import PROVIDERS
 
-        console.print(f"Model: {config.agents.defaults.model}")
+        model = config.agents.defaults.model
+        console.print(f"Model: {model}")
 
         # Check API keys from registry
         for spec in PROVIDERS:
@@ -701,6 +737,46 @@ def status():
                 has_key = bool(p.api_key)
                 key_mark = "[green]\u2713[/green]" if has_key else "[dim]not set[/dim]"
                 console.print(f"{spec.label}: {key_mark}")
+
+        # Connectivity check: send a minimal request to the configured model
+        console.print()
+        console.print(f"[dim]Checking model connectivity...[/dim]")
+        try:
+            provider = _make_provider(config)
+        except (SystemExit, Exception) as e:
+            console.print(f"  Model: [red]\u2717 Cannot create provider: {e}[/red]")
+            return
+
+        async def _check():
+            return await provider.chat(
+                messages=[{"role": "user", "content": "hi"}],
+                model=model,
+                max_tokens=16,
+                temperature=0,
+            )
+
+        t0 = _time.monotonic()
+        try:
+            resp = asyncio.run(_check())
+            elapsed_ms = int((_time.monotonic() - t0) * 1000)
+        except Exception as e:
+            elapsed_ms = int((_time.monotonic() - t0) * 1000)
+            console.print(f"  Model: [red]\u2717 {type(e).__name__}: {e}[/red]  ({elapsed_ms}ms)")
+            return
+
+        # "stop" and "length" both indicate the model responded successfully.
+        # "error" with a max_tokens/output-limit message is also a success
+        # (the model ran, it just hit the token cap).
+        _TOKEN_LIMIT_HINTS = ("max_tokens", "max_completion_tokens", "output limit", "model output limit")
+        err_text = (resp.content or "").lower()
+        is_token_limit_err = resp.finish_reason == "error" and any(h in err_text for h in _TOKEN_LIMIT_HINTS)
+
+        if resp.finish_reason in ("stop", "length") or is_token_limit_err:
+            console.print(f"  Model: [green]\u2713 connected[/green]  ({elapsed_ms}ms)")
+        elif resp.finish_reason == "error":
+            console.print(f"  Model: [red]\u2717 {(resp.content or 'unknown error')[:200]}[/red]  ({elapsed_ms}ms)")
+        else:
+            console.print(f"  Model: [green]\u2713 connected[/green] (finish_reason={resp.finish_reason})  ({elapsed_ms}ms)")
 
 
 # ============================================================================

@@ -15,8 +15,12 @@ nanobot-cli is a stripped-down, CLI-focused fork of [nanobot](https://github.com
 - **25+ LLM providers** — Anthropic, OpenAI, DeepSeek, Ollama, Gemini, Groq, and more
 - **Tool system** — file I/O, shell execution, web search/fetch, MCP servers, cron scheduling
 - **Memory & context** — long-term memory consolidation, session history, skill injection
-- **MCP support** — connect to any Model Context Protocol server (stdio or HTTP)
+- **MCP support** — connect to any Model Context Protocol server (stdio or HTTP), with dynamic reload
+- **Response timing** — elapsed time displayed after every response in all modes
 - **Subagent delegation** — spawn subtasks for parallel agent work
+- **Smart auto-continuation** — automatically continues when max tool iterations are reached, with configurable timeout
+- **Context overflow recovery** — mid-run compaction and automatic retry when context window limits are hit
+- **Robust error recovery** — graceful handling of API errors, output truncation, and MCP connection failures
 
 ## Quick Start
 
@@ -64,8 +68,10 @@ Once running:
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/health` | Health check (status + version) |
-| `POST` | `/chat` | Synchronous chat |
-| `POST` | `/chat/stream` | Streaming chat (SSE) |
+| `POST` | `/chat` | Synchronous chat (includes `elapsed_ms`) |
+| `POST` | `/chat/stream` | Streaming chat (SSE, includes `elapsed_ms` in `done` event) |
+| `GET` | `/mcp/servers` | List connected MCP servers and tools |
+| `POST` | `/mcp/reload` | Reload MCP servers from config |
 | `GET` | `/sessions` | List sessions |
 | `GET` | `/sessions/{id}/messages?channel=api` | Fetch message history for a session |
 | `DELETE` | `/sessions/{id}?channel=api` | Delete a session |
@@ -89,7 +95,7 @@ Only `message` is required. `session_id` is auto-generated if omitted; reuse it 
 data: {"type": "delta", "content": "..."}
 data: {"type": "progress", "content": "Searching..."}
 data: {"type": "stream_end"}
-data: {"type": "done", "response": "...", "session_id": "...", "usage": {...}}
+data: {"type": "done", "response": "...", "session_id": "...", "usage": {...}, "elapsed_ms": 1234}
 data: {"type": "error", "error": "..."}
 ```
 
@@ -117,6 +123,28 @@ The API defaults to localhost-only CORS origins. Override via `api.allowedOrigin
   ]
 }
 ```
+
+### Dynamic MCP Server Management
+
+MCP server connections can be updated at runtime without restarting. Edit your config file, then reload:
+
+```bash
+# Interactive mode — use the /mcp slash command
+/mcp              # List connected servers and tools
+/mcp reload       # Reload from config (reconnects all servers)
+
+# API mode — use the REST endpoints
+curl http://127.0.0.1:8200/mcp/servers                     # List servers
+curl -X POST http://127.0.0.1:8200/mcp/reload              # Reload from config
+```
+
+### Response Timing
+
+Every response includes elapsed time:
+
+- **CLI** (single-message and interactive): displayed as `(3.2s)` after each response
+- **REST API**: `elapsed_ms` field in `ChatResponse` and SSE `done` events
+- Timing covers the full processing cycle: LLM calls, tool execution, and MCP operations
 
 ### Concurrency
 
@@ -148,6 +176,7 @@ The Web UI is a single-file HTML application served at `/ui` with no build step 
 - Dark theme, ChatGPT-style layout
 - Real-time SSE streaming with Markdown and code highlighting
 - Session sidebar (create, switch, delete)
+- MCP server management panel (view connected servers, reload from config)
 - Connection status indicator
 - Token usage display
 - Responsive (desktop + mobile)
@@ -180,6 +209,9 @@ Config file: `~/.nanobot-cli/config.json`
       "contextWindowTokens": 65536,
       "temperature": 0.1,
       "maxToolIterations": 40,
+      "maxAutoContinuations": 0,
+      "autoContinuationTimeout": 600,
+      "contextCompactThreshold": 0.75,
       "timezone": "UTC"
     }
   },
@@ -208,6 +240,12 @@ Config file: `~/.nanobot-cli/config.json`
 **`api.apiKey`** — Shared secret required in the `X-API-Key` request header. Leave empty to disable authentication (default).
 
 **`api.allowedOrigins`** — CORS allowed origins list. Defaults to common localhost ports. Add your frontend origin if it differs.
+
+**`agents.defaults.maxAutoContinuations`** — Maximum number of auto-continuation rounds when the agent hits the tool iteration limit. `0` (default) means unlimited (bounded only by `autoContinuationTimeout`). Set to a positive integer to cap the number of continuation rounds.
+
+**`agents.defaults.autoContinuationTimeout`** — Total time budget (in seconds) for auto-continuation rounds. Default `600` (10 minutes). The agent stops auto-continuing after this elapsed time, even if `maxAutoContinuations` hasn't been reached.
+
+**`agents.defaults.contextCompactThreshold`** — Fraction of the context window that triggers in-loop compaction. Default `0.75`. When estimated tokens exceed this fraction of `contextWindowTokens`, older tool results are automatically compacted to free up space.
 
 Environment variables with `NANOBOT_CLI_` prefix override config values (e.g., `NANOBOT_CLI_PROVIDERS__ANTHROPIC__API_KEY`).
 
@@ -287,6 +325,11 @@ nanobot_cli/
 - **Error hierarchy** — `errors.py` defines `NanobotError`, `ToolExecutionError`, `ProviderError`, and `ConfigError` for structured error handling.
 - **Command facade** — `AgentLoopFacade` protocol exposes only the public interface needed by command handlers, avoiding direct access to private attributes.
 - **Token usage accumulation** — `AgentRunner` accumulates prompt/completion tokens across all iterations, not just the last one.
+- **Auto-continuation** — when the agent reaches its max tool iterations, the loop automatically compacts context and injects a continuation prompt, bounded by a configurable timeout and round limit.
+- **Context overflow recovery** — detects API context-length errors (11 keyword patterns), force-compacts messages preserving tool-call-id correspondence and the original task request, then retries up to 2 times independently of the normal error budget.
+- **Output truncation recovery** — detects `finish_reason="length"` and injects continuation prompts to recover partial responses, up to 3 attempts before returning the accumulated content.
+- **Round-boundary compaction** — all message-dropping operations cut only at round boundaries (where an assistant message with `tool_calls` begins), preserving the pairing between `role: "assistant"` tool calls and `role: "tool"` results that the API requires.
+- **BaseExceptionGroup safety** — `_dispatch()` and SSE streaming catch `BaseException` (not just `Exception`) because MCP SDK's anyio cancel-scope cleanup can raise `BaseExceptionGroup`, which would otherwise crash the agent loop or hang SSE connections.
 
 ## Security
 

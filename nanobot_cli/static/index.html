@@ -29,8 +29,10 @@ a{color:var(--accent)}
 .sidebar-header{padding:16px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:10px}
 .sidebar-header h2{font-size:16px;font-weight:600;color:var(--accent)}
 .sidebar-header .logo{font-size:22px}
-.sidebar-actions{padding:10px;display:flex;gap:6px}
+.sidebar-actions{padding:10px;display:flex;flex-wrap:wrap;gap:6px}
 .sidebar-actions button{flex:1}
+.sidebar-actions .mcp-btn{flex:1 1 100%;background:var(--bg-tertiary);border:1px dashed var(--accent);color:var(--accent);font-size:12px;padding:7px 12px;display:flex;align-items:center;justify-content:center;gap:6px}
+.sidebar-actions .mcp-btn:hover{background:var(--accent);color:#fff;border-style:solid}
 .session-list{flex:1;overflow-y:auto;padding:6px}
 .session-item{padding:10px 12px;border-radius:var(--radius);cursor:pointer;margin-bottom:2px;display:flex;justify-content:space-between;align-items:center;font-size:13px;color:var(--text-dim);transition:background .15s}
 .session-item:hover{background:var(--bg-tertiary)}
@@ -115,6 +117,34 @@ button:hover{background:var(--border)}
 @keyframes fadeIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
 @keyframes bounce{to{transform:translateY(-6px);opacity:.4}}
 
+/* MCP Modal */
+.mcp-overlay{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:100;display:flex;align-items:center;justify-content:center;animation:fadeIn .15s ease}
+.mcp-modal{background:var(--bg-secondary);border:1px solid var(--border);border-radius:12px;width:520px;max-width:92vw;max-height:80vh;display:flex;flex-direction:column;box-shadow:0 8px 32px rgba(0,0,0,.4)}
+.mcp-modal-header{display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--border)}
+.mcp-modal-header h3{font-size:15px;font-weight:600;color:var(--text)}
+.mcp-modal-header .mcp-close{background:none;border:none;color:var(--text-dim);font-size:20px;cursor:pointer;padding:2px 8px;border-radius:4px}
+.mcp-modal-header .mcp-close:hover{color:var(--text);background:var(--bg-tertiary)}
+.mcp-modal-body{flex:1;overflow-y:auto;padding:16px 20px}
+.mcp-modal-footer{padding:12px 20px;border-top:1px solid var(--border);display:flex;gap:8px;justify-content:flex-end}
+.mcp-modal-footer button{font-size:12px;padding:7px 16px}
+.mcp-reload-btn{background:var(--accent)!important;color:#fff!important;border:none!important}
+.mcp-reload-btn:hover{background:var(--accent-hover)!important}
+.mcp-reload-btn:disabled{opacity:.5;cursor:not-allowed}
+.mcp-server{margin-bottom:14px}
+.mcp-server-name{font-size:13px;font-weight:600;color:var(--text);display:flex;align-items:center;gap:8px;margin-bottom:4px}
+.mcp-server-name .mcp-badge{font-size:10px;padding:2px 8px;border-radius:10px;font-weight:500}
+.mcp-badge.connected{background:rgba(158,206,106,.15);color:var(--success)}
+.mcp-badge.disconnected{background:rgba(247,118,142,.15);color:var(--error)}
+.mcp-server-meta{font-size:11px;color:var(--text-dim);margin-bottom:6px}
+.mcp-tool-list{list-style:none;padding:0;margin:0 0 0 12px}
+.mcp-tool-list li{font-size:12px;color:var(--text-dim);padding:2px 0}
+.mcp-tool-list li::before{content:'\2022';color:var(--accent);margin-right:6px}
+.mcp-empty{text-align:center;color:var(--text-dim);padding:30px 20px;font-size:13px;line-height:1.8}
+.mcp-loading{text-align:center;color:var(--text-dim);padding:30px;font-size:13px}
+.mcp-status-msg{font-size:12px;padding:8px 12px;border-radius:6px;margin-bottom:12px;animation:fadeIn .2s ease}
+.mcp-status-msg.success{background:rgba(158,206,106,.12);color:var(--success)}
+.mcp-status-msg.error{background:rgba(247,118,142,.12);color:var(--error)}
+
 /* Mobile */
 @media(max-width:768px){
   .sidebar{position:fixed;left:0;top:0;bottom:0;z-index:10;transform:translateX(-100%)}
@@ -122,6 +152,7 @@ button:hover{background:var(--border)}
   .chat-header .toggle-sidebar{display:block}
   .message{max-width:95%}
   :root{--sidebar-w:260px}
+  .mcp-modal{width:95vw}
 }
 </style>
 </head>
@@ -136,6 +167,7 @@ button:hover{background:var(--border)}
     <div class="sidebar-actions">
       <button onclick="newSession()">+ New Chat</button>
       <button onclick="refreshSessions()">Refresh</button>
+      <button class="mcp-btn" onclick="openMcpPanel()" title="MCP Servers">&#x1f50c; MCP Servers</button>
     </div>
     <div class="session-list" id="sessionList"></div>
     <div class="sidebar-footer">
@@ -250,6 +282,144 @@ async function apiChatStream(message, sessionId, channel = 'api') {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ message, session_id: sessionId, channel })
   });
+}
+
+// ---------------------------------------------------------------------------
+// MCP API
+// ---------------------------------------------------------------------------
+async function apiMcpServers() {
+  const r = await fetch(`${API_BASE}/mcp/servers`);
+  return r.json();
+}
+
+async function apiMcpReload() {
+  const r = await fetch(`${API_BASE}/mcp/reload`, { method: 'POST' });
+  return r.json();
+}
+
+// ---------------------------------------------------------------------------
+// MCP Panel
+// ---------------------------------------------------------------------------
+function openMcpPanel() {
+  // Create overlay
+  const overlay = document.createElement('div');
+  overlay.className = 'mcp-overlay';
+  overlay.id = 'mcpOverlay';
+  overlay.onclick = (e) => { if (e.target === overlay) closeMcpPanel(); };
+
+  overlay.innerHTML = `
+    <div class="mcp-modal">
+      <div class="mcp-modal-header">
+        <h3>MCP Servers</h3>
+        <button class="mcp-close" onclick="closeMcpPanel()">&times;</button>
+      </div>
+      <div class="mcp-modal-body" id="mcpBody">
+        <div class="mcp-loading">Loading MCP servers...</div>
+      </div>
+      <div class="mcp-modal-footer">
+        <button onclick="closeMcpPanel()">Close</button>
+        <button class="mcp-reload-btn" id="mcpReloadBtn" onclick="reloadMcp()">Reload MCP</button>
+      </div>
+    </div>`;
+
+  document.body.appendChild(overlay);
+  loadMcpServers();
+}
+
+function closeMcpPanel() {
+  const overlay = $('mcpOverlay');
+  if (overlay) overlay.remove();
+}
+
+async function loadMcpServers() {
+  const body = $('mcpBody');
+  if (!body) return;
+  try {
+    const servers = await apiMcpServers();
+    renderMcpServers(servers);
+  } catch (err) {
+    body.innerHTML = `<div class="mcp-status-msg error">Failed to load MCP servers: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function renderMcpServers(servers) {
+  const body = $('mcpBody');
+  if (!body) return;
+
+  // Preserve any status message at the top
+  const statusMsg = body.querySelector('.mcp-status-msg');
+  let statusHtml = statusMsg ? statusMsg.outerHTML : '';
+
+  if (!servers || servers.length === 0) {
+    body.innerHTML = statusHtml + `
+      <div class="mcp-empty">
+        No MCP servers configured.<br>
+        Add <code>mcpServers</code> to <code>config.json</code> and click <strong>Reload MCP</strong>.<br>
+        Changes are also auto-detected.
+      </div>`;
+    return;
+  }
+
+  let html = statusHtml;
+  for (const s of servers) {
+    const status = s.connected ? 'connected' : 'disconnected';
+    const badgeLabel = s.connected ? 'Connected' : 'Disconnected';
+    const toolCount = s.tools_count || (s.tools ? s.tools.length : 0);
+    html += `<div class="mcp-server">`;
+    html += `<div class="mcp-server-name">${escapeHtml(s.name)} <span class="mcp-badge ${status}">${badgeLabel}</span></div>`;
+    html += `<div class="mcp-server-meta">${escapeHtml(s.transport || 'unknown')} &middot; ${toolCount} tool${toolCount !== 1 ? 's' : ''}</div>`;
+    if (s.tools && s.tools.length > 0) {
+      html += '<ul class="mcp-tool-list">';
+      for (const t of s.tools) {
+        html += `<li>${escapeHtml(t)}</li>`;
+      }
+      html += '</ul>';
+    }
+    html += '</div>';
+  }
+  body.innerHTML = html;
+}
+
+async function reloadMcp() {
+  const btn = $('mcpReloadBtn');
+  const body = $('mcpBody');
+  if (!btn || !body) return;
+
+  btn.disabled = true;
+  btn.textContent = 'Reloading...';
+
+  // Clear previous status
+  const oldStatus = body.querySelector('.mcp-status-msg');
+  if (oldStatus) oldStatus.remove();
+
+  try {
+    const result = await apiMcpReload();
+    const isOk = result.status === 'ok';
+    const msgEl = document.createElement('div');
+    msgEl.className = `mcp-status-msg ${isOk ? 'success' : 'error'}`;
+    if (isOk) {
+      const serverList = (result.servers || []).join(', ') || '(none)';
+      msgEl.textContent = `Reloaded: ${result.tools_registered || 0} tools registered, ${result.tools_removed || 0} removed. Servers: ${serverList}`;
+    } else {
+      msgEl.textContent = `Reload failed: ${result.error || 'unknown error'}`;
+    }
+    body.prepend(msgEl);
+
+    // Refresh the server list
+    const servers = await apiMcpServers();
+    renderMcpServers(servers);
+    // Re-prepend status since renderMcpServers may have rebuilt the body
+    const currentStatus = body.querySelector('.mcp-status-msg');
+    if (!currentStatus) body.prepend(msgEl);
+  } catch (err) {
+    const msgEl = document.createElement('div');
+    msgEl.className = 'mcp-status-msg error';
+    msgEl.textContent = `Error: ${err.message}`;
+    body.prepend(msgEl);
+  }
+
+  btn.disabled = false;
+  btn.textContent = 'Reload MCP';
 }
 
 // ---------------------------------------------------------------------------

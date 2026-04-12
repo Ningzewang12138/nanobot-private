@@ -36,6 +36,7 @@ class ChatResponse(BaseModel):
     response: str
     session_id: str
     usage: dict[str, int] = Field(default_factory=dict)
+    elapsed_ms: int = 0
 
 
 class SessionInfo(BaseModel):
@@ -223,8 +224,16 @@ def create_app(agent_loop, session_manager, api_config=None, bus=None) -> FastAP
 
     _key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 
+    if not cfg.api_key:
+        logger.warning(
+            "API server starting WITHOUT authentication. "
+            "Set 'api.api_key' in config or NANOBOT_API__API_KEY env var to secure the server."
+        )
+
     async def _require_auth(key: str | None = Security(_key_header)) -> None:
-        if cfg.api_key and key != cfg.api_key:
+        if not cfg.api_key:
+            return  # auth disabled — warn was emitted at startup
+        if not key or key != cfg.api_key:
             raise HTTPException(status_code=401, detail="Invalid or missing API key")
 
     # ------------------------------------------------------------------
@@ -270,9 +279,11 @@ def create_app(agent_loop, session_manager, api_config=None, bus=None) -> FastAP
             )
 
         content = response.content if response else ""
-        usage = response.metadata.get("usage", {}) if response else {}
+        meta = response.metadata if response else {}
+        usage = meta.get("usage", {})
+        elapsed_ms = meta.get("_elapsed_ms", 0)
 
-        return ChatResponse(response=content, session_id=sid, usage=usage)
+        return ChatResponse(response=content, session_id=sid, usage=usage, elapsed_ms=elapsed_ms)
 
     # ------------------------------------------------------------------
     # POST /chat/stream  (SSE)
@@ -312,16 +323,28 @@ def create_app(agent_loop, session_manager, api_config=None, bus=None) -> FastAP
                             on_stream_end=on_stream_end,
                         )
                     content = response.content if response else ""
-                    usage = response.metadata.get("usage", {}) if response else {}
+                    meta = response.metadata if response else {}
+                    usage = meta.get("usage", {})
+                    elapsed_ms = meta.get("_elapsed_ms", 0)
                     await queue.put({
                         "type": "done",
                         "response": content,
                         "session_id": sid,
                         "usage": usage,
+                        "elapsed_ms": elapsed_ms,
                     })
-                except Exception as exc:
+                except BaseException as exc:
+                    # Must catch BaseException (not just Exception) because
+                    # anyio cancel-scope cleanup can raise BaseExceptionGroup.
+                    # Without this the queue never receives an event and the
+                    # SSE connection hangs indefinitely.
                     logger.exception("Agent error during streaming")
-                    await queue.put({"type": "error", "error": str(exc)})
+                    try:
+                        await queue.put({"type": "error", "error": str(exc)})
+                    except Exception:
+                        pass  # queue itself broken — nothing we can do
+                    if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                        raise
 
             task = asyncio.create_task(run_agent())
 
@@ -352,6 +375,29 @@ def create_app(agent_loop, session_manager, api_config=None, bus=None) -> FastAP
     @app.get("/health", response_model=HealthResponse)
     async def health():
         return HealthResponse()
+
+    # ------------------------------------------------------------------
+    # MCP server management
+    # ------------------------------------------------------------------
+
+    @app.get("/mcp/servers", dependencies=[Depends(_require_auth)])
+    async def mcp_servers():
+        """List connected MCP servers and their tools.
+
+        Proactively checks config.json for changes before returning
+        so the response always reflects the latest on-disk state.
+        """
+        await agent_loop.check_mcp_config()
+        return agent_loop.get_mcp_status()
+
+    @app.post("/mcp/reload", dependencies=[Depends(_require_auth)])
+    async def mcp_reload():
+        """Reload MCP servers from config file."""
+        from nanobot_cli.config.loader import load_config
+
+        config = load_config()
+        result = await agent_loop.reload_mcp(config.tools.mcp_servers)
+        return result
 
     # ------------------------------------------------------------------
     # GET /sessions

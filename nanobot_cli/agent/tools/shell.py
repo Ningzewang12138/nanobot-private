@@ -26,6 +26,9 @@ class ExecTool(Tool):
     ):
         self.timeout = timeout
         self.working_dir = working_dir
+        # NOTE: These deny patterns are best-effort guards, not a security
+        # boundary.  They can be bypassed (encoding tricks, subshell expansion,
+        # indirect execution).  For strong isolation, use OS-level sandboxing.
         self.deny_patterns = deny_patterns or [
             r"\brm\s+-[rf]{1,2}\b",          # rm -r, rm -rf, rm -fr
             r"\bdel\s+/[fq]\b",              # del /f, del /q
@@ -36,6 +39,17 @@ class ExecTool(Tool):
             r">\s*/dev/sd",                  # write to disk
             r"\b(shutdown|reboot|poweroff)\b",  # system power
             r":\(\)\s*\{.*\};\s*:",          # fork bomb
+            # Block interpreter-based bypass attempts
+            r"\bpython[23]?\s+-(c|m)\b",     # python -c / python -m
+            r"\bperl\s+-e\b",               # perl -e
+            r"\bruby\s+-e\b",               # ruby -e
+            r"\bnode\s+-e\b",               # node -e
+            r"\b(bash|sh|zsh|cmd)\s+-c\b",  # shell -c
+            r"\bpowershell\s+-(c|command|encodedcommand)\b",  # powershell -c
+            r"\bcurl\b.*\|\s*(ba)?sh\b",    # curl | sh
+            r"\bwget\b.*\|\s*(ba)?sh\b",    # wget | sh
+            r"`[^`]+`",                      # backtick subshell
+            r"\$\([^)]+\)",                  # $() subshell expansion
         ]
         self.allow_patterns = allow_patterns or []
         self.restrict_to_workspace = restrict_to_workspace
@@ -168,7 +182,8 @@ class ExecTool(Tool):
             return "Error: Command blocked by safety guard (internal/private URL detected)"
 
         if self.restrict_to_workspace:
-            if "..\\" in cmd or "../" in cmd:
+            # Check for both literal traversal and encoded variants
+            if "..\\" in cmd or "../" in cmd or "%2e%2e" in lower or "..%2f" in lower or "..%5c" in lower:
                 return "Error: Command blocked by safety guard (path traversal detected)"
 
             cwd_path = Path(cwd).resolve()

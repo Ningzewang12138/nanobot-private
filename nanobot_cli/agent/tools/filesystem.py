@@ -114,7 +114,17 @@ class ReadFileTool(_FsTool):
             try:
                 text_content = raw.decode("utf-8")
             except UnicodeDecodeError:
-                return f"Error: Cannot read binary file {path} (MIME: {mime or 'unknown'}). Only UTF-8 text and images are supported."
+                # Fallback: detect encoding with chardet
+                try:
+                    import chardet
+                    detected = chardet.detect(raw)
+                    enc = detected.get("encoding")
+                    if enc:
+                        text_content = raw.decode(enc)
+                    else:
+                        return f"Error: Cannot read binary file {path} (MIME: {mime or 'unknown'}). Unable to detect encoding."
+                except (UnicodeDecodeError, LookupError, ImportError):
+                    return f"Error: Cannot read binary file {path} (MIME: {mime or 'unknown'}). Only UTF-8 text and images are supported."
 
             all_lines = text_content.splitlines()
             total = len(all_lines)

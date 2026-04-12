@@ -15,8 +15,12 @@ nanobot-cli 是 [nanobot](https://github.com/HKUDS/nanobot) 的精简 CLI 分支
 - **25+ LLM 提供商** — Anthropic、OpenAI、DeepSeek、Ollama、Gemini、Groq 等
 - **工具系统** — 文件 I/O、Shell 执行、Web 搜索/抓取、MCP 服务器、定时任务
 - **记忆与上下文** — 长期记忆归档、会话历史、技能注入
-- **MCP 支持** — 连接任意 Model Context Protocol 服务器（stdio 或 HTTP）
+- **MCP 支持** — 连接任意 Model Context Protocol 服务器（stdio 或 HTTP），支持动态重载
+- **响应计时** — 每次响应后显示耗时，覆盖所有模式
 - **子代理委派** — 启动子任务进行并行 Agent 工作
+- **智能自动续跑** — 达到最大工具迭代次数时自动继续，支持可配置超时
+- **上下文溢出恢复** — 运行中自动压缩上下文，API 报上下文超限时自动重试
+- **健壮错误恢复** — 优雅处理 API 错误、输出截断和 MCP 连接失败
 
 ## 快速开始
 
@@ -64,8 +68,10 @@ nanobot-cli serve --logs                       # 启用调试日志
 | 方法 | 路径 | 描述 |
 |------|------|------|
 | `GET` | `/health` | 健康检查（状态 + 版本） |
-| `POST` | `/chat` | 同步聊天 |
-| `POST` | `/chat/stream` | 流式聊天（SSE） |
+| `POST` | `/chat` | 同步聊天（包含 `elapsed_ms`） |
+| `POST` | `/chat/stream` | 流式聊天（SSE，`done` 事件包含 `elapsed_ms`） |
+| `GET` | `/mcp/servers` | 列出已连接的 MCP 服务器和工具 |
+| `POST` | `/mcp/reload` | 从配置文件重载 MCP 服务器 |
 | `GET` | `/sessions` | 列出会话 |
 | `GET` | `/sessions/{id}/messages?channel=api` | 获取会话的消息历史 |
 | `DELETE` | `/sessions/{id}?channel=api` | 删除会话 |
@@ -89,7 +95,7 @@ nanobot-cli serve --logs                       # 启用调试日志
 data: {"type": "delta", "content": "..."}
 data: {"type": "progress", "content": "搜索中..."}
 data: {"type": "stream_end"}
-data: {"type": "done", "response": "...", "session_id": "...", "usage": {...}}
+data: {"type": "done", "response": "...", "session_id": "...", "usage": {...}, "elapsed_ms": 1234}
 data: {"type": "error", "error": "..."}
 ```
 
@@ -117,6 +123,28 @@ API 默认仅允许 localhost CORS 来源。通过配置中的 `api.allowedOrigi
   ]
 }
 ```
+
+### 动态 MCP 服务器管理
+
+MCP 服务器连接可在运行时更新，无需重启。编辑配置文件后重载：
+
+```bash
+# 交互模式 — 使用 /mcp 斜杠命令
+/mcp              # 列出已连接的服务器和工具
+/mcp reload       # 从配置文件重载（重新连接所有服务器）
+
+# API 模式 — 使用 REST 端点
+curl http://127.0.0.1:8200/mcp/servers                     # 列出服务器
+curl -X POST http://127.0.0.1:8200/mcp/reload              # 从配置重载
+```
+
+### 响应计时
+
+每次响应都包含耗时信息：
+
+- **CLI**（单消息和交互模式）：响应后显示 `(3.2s)`
+- **REST API**：`ChatResponse` 和 SSE `done` 事件中的 `elapsed_ms` 字段
+- 计时覆盖完整处理周期：LLM 调用、工具执行和 MCP 操作
 
 ### 并发控制
 
@@ -148,6 +176,7 @@ Web UI 是一个单文件 HTML 应用，在 `/ui` 路径提供，无需构建步
 - 暗色主题，ChatGPT 风格布局
 - 实时 SSE 流式传输，支持 Markdown 和代码高亮
 - 会话侧边栏（创建、切换、删除）
+- MCP 服务器管理面板（查看已连接服务器、从配置重载）
 - 连接状态指示器
 - Token 使用量显示
 - 响应式设计（桌面 + 移动端）
@@ -180,6 +209,9 @@ nanobot-client --no-markdown                # 纯文本输出
       "contextWindowTokens": 65536,
       "temperature": 0.1,
       "maxToolIterations": 40,
+      "maxAutoContinuations": 0,
+      "autoContinuationTimeout": 600,
+      "contextCompactThreshold": 0.75,
       "timezone": "UTC"
     }
   },
@@ -208,6 +240,12 @@ nanobot-client --no-markdown                # 纯文本输出
 **`api.apiKey`** — 请求头 `X-API-Key` 中需要的共享密钥。留空则禁用认证（默认）。
 
 **`api.allowedOrigins`** — CORS 允许的来源列表。默认包含常见 localhost 端口。如果前端来源不同，请添加。
+
+**`agents.defaults.maxAutoContinuations`** — 达到工具迭代上限时的最大自动续跑轮数。`0`（默认）表示不限制（仅受 `autoContinuationTimeout` 约束）。设为正整数可限制续跑轮数。
+
+**`agents.defaults.autoContinuationTimeout`** — 自动续跑的总时间预算（秒）。默认 `600`（10 分钟）。超过此时间后，即使 `maxAutoContinuations` 未耗尽，Agent 也会停止续跑。
+
+**`agents.defaults.contextCompactThreshold`** — 触发循环内上下文压缩的阈值比例。默认 `0.75`。当估算 token 数超过 `contextWindowTokens` 的该比例时，旧的工具结果会被自动压缩以释放空间。
 
 环境变量以 `NANOBOT_CLI_` 前缀可覆盖配置值（如 `NANOBOT_CLI_PROVIDERS__ANTHROPIC__API_KEY`）。
 
@@ -287,6 +325,11 @@ nanobot_cli/
 - **异常层级** — `errors.py` 定义 `NanobotError`、`ToolExecutionError`、`ProviderError` 和 `ConfigError`，用于结构化错误处理。
 - **命令门面** — `AgentLoopFacade` Protocol 仅暴露命令处理器需要的公共接口，避免直接访问私有属性。
 - **Token 用量累加** — `AgentRunner` 跨所有迭代累加 prompt/completion tokens，而非仅记录最后一次。
+- **自动续跑** — 当 Agent 达到最大工具迭代次数时，循环自动压缩上下文并注入续跑提示词，受可配置的超时和轮数上限约束。
+- **上下文溢出恢复** — 检测 API 上下文长度错误（11 种关键词模式），强制压缩消息（保留 tool_call_id 对应关系和原始任务请求），最多独立重试 2 次，不消耗常规错误预算。
+- **输出截断恢复** — 检测 `finish_reason="length"`，注入续写提示词恢复部分响应，最多尝试 3 次后返回累积内容。
+- **轮次边界压缩** — 所有消息丢弃操作仅在轮次边界（带 `tool_calls` 的 assistant 消息起始处）切割，保留 API 要求的 `role: "assistant"` 工具调用与 `role: "tool"` 结果的配对关系。
+- **BaseExceptionGroup 安全** — `_dispatch()` 和 SSE 流式处理捕获 `BaseException`（而非仅 `Exception`），因为 MCP SDK 的 anyio 取消作用域清理可能抛出 `BaseExceptionGroup`，否则会导致 Agent 循环崩溃或 SSE 连接挂起。
 
 ## 安全
 

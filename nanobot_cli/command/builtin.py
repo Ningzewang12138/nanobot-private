@@ -82,6 +82,57 @@ async def cmd_new(ctx: CommandContext) -> OutboundMessage:
     )
 
 
+async def cmd_mcp(ctx: CommandContext) -> OutboundMessage:
+    """MCP server management: list, reload."""
+    loop = ctx.loop
+    msg = ctx.msg
+    args = (ctx.args or "").strip().lower()
+
+    if not args or args == "list":
+        servers = loop.get_mcp_status()
+        if not servers:
+            content = "No MCP servers configured.\nTip: add mcpServers to config.json — changes are auto-detected."
+        else:
+            lines = ["MCP Servers:"]
+            for s in servers:
+                status = "connected" if s["connected"] else "disconnected"
+                lines.append(f"  {s['name']} ({s['transport']}) — {status}, {s['tools_count']} tools")
+                for t in s["tools"]:
+                    lines.append(f"    - {t}")
+            lines.append("  (config changes are auto-detected)")
+            content = "\n".join(lines)
+
+    elif args == "reload":
+        from nanobot_cli.config.loader import load_config
+
+        try:
+            config = load_config()
+            result = await loop.reload_mcp(config.tools.mcp_servers)
+            if result["status"] == "ok":
+                content = (
+                    f"MCP servers reloaded.\n"
+                    f"  Removed: {result['tools_removed']} tools\n"
+                    f"  Registered: {result['tools_registered']} tools\n"
+                    f"  Servers: {', '.join(result.get('servers', [])) or '(none)'}"
+                )
+            else:
+                content = f"MCP reload failed: {result.get('error', 'unknown error')}"
+        except Exception as e:
+            content = f"Error reloading MCP servers: {e}"
+
+    else:
+        content = (
+            "Usage:\n"
+            "  /mcp           List MCP servers and tools\n"
+            "  /mcp reload    Reload MCP servers from config"
+        )
+
+    return OutboundMessage(
+        channel=msg.channel, chat_id=msg.chat_id, content=content,
+        metadata={"render_as": "text"},
+    )
+
+
 async def cmd_help(ctx: CommandContext) -> OutboundMessage:
     """Return available slash commands."""
     lines = [
@@ -90,6 +141,7 @@ async def cmd_help(ctx: CommandContext) -> OutboundMessage:
         "/stop — Stop the current task",
         "/restart — Restart the bot",
         "/status — Show bot status",
+        "/mcp — Manage MCP server connections",
         "/help — Show available commands",
     ]
     return OutboundMessage(
@@ -104,6 +156,13 @@ def register_builtin_commands(router: CommandRouter) -> None:
     """Register the default set of slash commands."""
     router.priority("/stop", cmd_stop)
     router.priority("/restart", cmd_restart)
+    # /mcp (list) is priority — instant, never blocks run().
+    # /mcp reload goes through normal dispatch (it involves slow I/O).
+    router.priority("/mcp", cmd_mcp)
+    # Also register as exact so that process_direct() → dispatch() finds it
+    # in serve mode (dispatch only checks exact/prefix, not priority).
+    router.exact("/mcp", cmd_mcp)
+    router.prefix("/mcp ", cmd_mcp)
     router.exact("/new", cmd_new)
     router.exact("/status", cmd_status)
     router.exact("/help", cmd_help)

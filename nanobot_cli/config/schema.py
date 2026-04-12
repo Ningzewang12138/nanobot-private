@@ -39,6 +39,9 @@ class AgentDefaults(Base):
     context_window_tokens: int = 65_536
     temperature: float = 0.1
     max_tool_iterations: int = 40
+    max_auto_continuations: int = 0  # 0 = unlimited auto-continuation on max_iterations
+    auto_continuation_timeout: int = 600  # seconds; total time budget for auto-continuations
+    context_compact_threshold: float = 0.75  # trigger mid-run compaction at this fraction of context window
     reasoning_effort: str | None = None  # low / medium / high - enables LLM thinking mode
     timezone: str = "UTC"  # IANA timezone, e.g. "Asia/Shanghai", "America/New_York"
 
