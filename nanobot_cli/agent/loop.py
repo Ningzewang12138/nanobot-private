@@ -382,7 +382,6 @@ class AgentLoop:
         # Upper bound for the loop: 0 means unlimited (use timeout only).
         max_rounds = (1 + self._max_auto_continuations) if self._max_auto_continuations > 0 else 999
         for continuation in range(max_rounds):
-            pre_run_len = len(current_messages)
             result = await self.runner.run(AgentRunSpec(
                 initial_messages=current_messages,
                 tools=self.tools,
@@ -394,8 +393,10 @@ class AgentLoop:
                 context_window_tokens=self.context_window_tokens,
                 context_compact_threshold=self._context_compact_threshold,
             ))
-            # Track new messages from this round (after the existing prefix)
-            turn_new_messages.extend(result.messages[pre_run_len:])
+            # Track new messages from this round.  Use new_message_start
+            # instead of pre-measured length because in-runner compaction
+            # (context overflow recovery) can shrink the list.
+            turn_new_messages.extend(result.messages[result.new_message_start:])
             all_tools_used.extend(result.tools_used)
             # Accumulate usage across continuation rounds
             for k in ("prompt_tokens", "completion_tokens"):
@@ -820,11 +821,12 @@ class AgentLoop:
                 current_message=msg.content, channel=channel, chat_id=chat_id,
                 current_role=current_role,
             )
-            final_content, _, all_msgs = await self._run_agent_loop(
+            final_content, _, all_msgs, turn_new = await self._run_agent_loop(
                 messages, channel=channel, chat_id=chat_id,
                 message_id=msg.metadata.get("message_id"),
             )
-            self._save_turn(session, all_msgs, 1 + len(history))
+            save_msgs = [messages[-1]] + turn_new
+            self._save_turn(session, save_msgs, 0)
             self.sessions.save(session)
             # F18: consolidate only as background task (not also synchronously)
             return OutboundMessage(channel=channel, chat_id=chat_id,

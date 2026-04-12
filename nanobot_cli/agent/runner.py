@@ -90,6 +90,11 @@ class AgentRunResult:
     stop_reason: str = "completed"
     error: str | None = None
     tool_events: list[dict[str, str]] = field(default_factory=list)
+    # Index where new messages begin in `messages`.  If the runner internally
+    # compacted the message list (e.g. context overflow recovery), this reflects
+    # the post-compaction baseline so callers can reliably extract new messages
+    # via `messages[new_message_start:]`.
+    new_message_start: int = 0
 
 
 class AgentRunner:
@@ -110,6 +115,7 @@ class AgentRunner:
         consecutive_llm_errors = 0
         consecutive_length_truncations = 0
         context_overflow_retries = 0
+        baseline = len(messages)  # tracks where new messages start
 
         for iteration in range(spec.max_iterations):
             # --- Pre-call context check: compact if approaching limit ---
@@ -180,6 +186,8 @@ class AgentRunner:
                         "content": result,
                     })
                 if fatal_error is not None:
+                    if hook.wants_streaming():
+                        await hook.on_stream_end(context, resuming=False)
                     error = f"Error: {type(fatal_error).__name__}: {fatal_error}"
                     stop_reason = "tool_error"
                     context.error = error
@@ -212,6 +220,7 @@ class AgentRunner:
                         messages = self._force_compact_messages(
                             messages, spec.context_window_tokens,
                         )
+                        baseline = len(messages)  # reset after compaction
                         context.error = err_detail
                         context.stop_reason = "context_overflow_recovery"
                         await hook.after_iteration(context)
@@ -336,6 +345,7 @@ class AgentRunner:
             stop_reason=stop_reason,
             error=error,
             tool_events=tool_events,
+            new_message_start=baseline,
         )
 
     @staticmethod

@@ -342,6 +342,9 @@ nanobot_cli/
 - **长度恢复的流清理** — `on_stream_end(resuming=True)` 现在仅在恢复分支内调用（当续写实际会发生时），防止长度恢复次数耗尽时的虚假双重调用。
 - **最大迭代次数的流清理** — 在 `max_iterations` 耗尽时的 for-else 子句中添加 `on_stream_end(resuming=False)`，确保流式传输契约正确关闭。
 - **同步 `/chat` 错误处理** — 同步 `POST /chat` 端点现在用 `try/except BaseException` 包裹 Agent 调用并返回结构化 500 错误，与 SSE 路径的错误处理保持一致。
+- **系统消息路径 4 元组解包** — 修复处理子代理结果时的崩溃：系统消息路径从 `_run_agent_loop` 解包 3 个值，但该函数现在返回 4 个值。同时修复此路径中的会话保存以使用 `turn_new_messages`。
+- **致命工具错误的流终结** — 在致命工具错误中断路径中添加缺失的 `on_stream_end(resuming=False)`，确保流式客户端收到正确的流结束信号，而非表现为挂起。
+- **Runner 上下文溢出基线跟踪** — 在 `AgentRunResult` 中添加 `new_message_start` 字段，跟踪新消息的起始位置，在内部上下文溢出压缩后重置。防止 Runner 内压缩将消息列表缩短到调用方 `pre_run_len` 预期以下时的静默数据丢失。
 
 ## 安全
 

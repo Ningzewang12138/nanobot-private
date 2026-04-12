@@ -342,6 +342,9 @@ nanobot_cli/
 - **Length recovery stream cleanup** — `on_stream_end(resuming=True)` is now only called inside the recovery branch (when continuation will actually follow), preventing a spurious double-call when length recoveries are exhausted.
 - **Max-iterations stream cleanup** — added `on_stream_end(resuming=False)` in the for-else clause when `max_iterations` is exhausted, ensuring the streaming contract is properly closed.
 - **Sync `/chat` error handling** — the synchronous `POST /chat` endpoint now wraps the agent call in `try/except BaseException` and returns a structured 500 error, matching the SSE path's error handling.
+- **System message path 4-tuple unpack** — fixed crash when processing subagent results: the system message path was unpacking 3 values from `_run_agent_loop` which now returns 4. Also fixed session save in this path to use `turn_new_messages`.
+- **Fatal tool error stream finalization** — added missing `on_stream_end(resuming=False)` in the fatal tool error break path, ensuring streaming clients receive a proper stream-end signal instead of appearing to hang.
+- **Runner baseline tracking for context overflow** — added `new_message_start` field to `AgentRunResult` that tracks where new messages begin, reset after any internal context overflow compaction. Prevents silent data loss when in-runner compaction shortens the message list below the caller's `pre_run_len` expectation.
 
 ## Security
 
