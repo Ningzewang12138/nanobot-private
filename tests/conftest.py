@@ -31,7 +31,7 @@ class InMemorySessionManager:
         return self._sessions[key]
 
     def list_sessions(self) -> list[dict[str, Any]]:
-        return [
+        items = [
             {
                 "key": s.key,
                 "created_at": s.created_at.isoformat(),
@@ -40,6 +40,7 @@ class InMemorySessionManager:
             }
             for s in self._sessions.values()
         ]
+        return sorted(items, key=lambda x: x.get("updated_at", ""), reverse=True)
 
     def save(self, session: Session) -> None:
         self._sessions[session.key] = session

@@ -1140,23 +1140,24 @@ class TestMcpPriorityDispatch:
 class TestSessionPrompt:
     """Session selection prompt logic tests."""
 
-    def test_no_prompt_for_nonexistent_session(self):
+    def test_no_prompt_for_no_sessions(self):
         """When no session exists, returns default key without prompt."""
         from nanobot_cli.cli.commands import _prompt_session_choice
         sm = InMemorySessionManager()
         key = _prompt_session_choice(sm, "cli:direct")
         assert key == "cli:direct"
 
-    def test_no_prompt_for_empty_session(self):
-        """When session has 0 messages, returns default key without prompt."""
+    def test_no_prompt_when_all_sessions_empty(self):
+        """When all sessions have 0 messages, returns default key."""
         from nanobot_cli.cli.commands import _prompt_session_choice
         sm = InMemorySessionManager()
-        sm.get_or_create("cli:direct")  # empty session
+        sm.get_or_create("cli:direct")  # empty
+        sm.get_or_create("cli:other")   # empty
         key = _prompt_session_choice(sm, "cli:direct")
         assert key == "cli:direct"
 
-    def test_resume_session_on_default_choice(self, monkeypatch):
-        """When user hits Enter (default=1), session is preserved."""
+    def test_resume_most_recent_on_default(self, monkeypatch):
+        """When user hits Enter (default=1), most recent session is resumed."""
         from nanobot_cli.cli.commands import _prompt_session_choice
         sm = InMemorySessionManager()
         s = sm.get_or_create("cli:direct")
@@ -1168,15 +1169,54 @@ class TestSessionPrompt:
         assert key == "cli:direct"
         assert len(sm.get_or_create("cli:direct").messages) == 2
 
-    def test_new_session_clears_messages(self, monkeypatch):
-        """When user chooses '2', session messages are cleared."""
+    def test_new_session_choice(self, monkeypatch):
+        """Choosing the 'new session' option clears the default session."""
         from nanobot_cli.cli.commands import _prompt_session_choice
         sm = InMemorySessionManager()
         s = sm.get_or_create("cli:direct")
         s.add_message("user", "Old message")
         s.add_message("assistant", "Old reply")
 
+        # With 1 non-empty session, "new" is option 2
         monkeypatch.setattr("builtins.input", lambda _prompt: "2")
         key = _prompt_session_choice(sm, "cli:direct")
         assert key == "cli:direct"
         assert len(sm.get_or_create("cli:direct").messages) == 0
+
+    def test_select_from_multiple_sessions(self, monkeypatch):
+        """User can pick a specific session from a multi-session list."""
+        import time
+        from nanobot_cli.cli.commands import _prompt_session_choice
+        sm = InMemorySessionManager()
+
+        s1 = sm.get_or_create("cli:project-a")
+        s1.add_message("user", "Working on project A")
+
+        s2 = sm.get_or_create("cli:project-b")
+        s2.add_message("user", "Working on project B")
+        s2.add_message("assistant", "Got it")
+        # Make s2 more recent so it sorts first
+        from datetime import datetime, timedelta
+        s2.updated_at = datetime.now()
+        s1.updated_at = datetime.now() - timedelta(hours=1)
+
+        # list_sessions returns sorted by updated_at desc → s2 first, s1 second
+        # Choose "2" → second session (s1 = "cli:project-a")
+        monkeypatch.setattr("builtins.input", lambda _prompt: "2")
+        key = _prompt_session_choice(sm, "cli:direct")
+        assert key == "cli:project-a"
+
+    def test_new_session_from_multiple(self, monkeypatch):
+        """'New session' is always the last numbered option."""
+        from nanobot_cli.cli.commands import _prompt_session_choice
+        sm = InMemorySessionManager()
+
+        s1 = sm.get_or_create("cli:sess1")
+        s1.add_message("user", "msg1")
+        s2 = sm.get_or_create("cli:sess2")
+        s2.add_message("user", "msg2")
+
+        # 2 non-empty sessions → "new" is option 3
+        monkeypatch.setattr("builtins.input", lambda _prompt: "3")
+        key = _prompt_session_choice(sm, "cli:direct")
+        assert key == "cli:direct"

@@ -435,45 +435,65 @@ def _migrate_cron_store(config: "Config") -> None:
 
 
 def _prompt_session_choice(sessions: Any, default_key: str) -> str:
-    """Ask the user whether to resume an existing session or start a new one.
+    """Show all existing sessions and let the user pick one or start fresh.
 
-    Returns the chosen session key (e.g. "cli:direct" or "cli:direct" with
-    the old session cleared).
+    Returns the chosen session key.
     """
     from datetime import datetime as _dt
 
-    if not sessions.session_exists(default_key):
+    # Collect non-empty sessions (most recent first, cap at 9).
+    all_info = sessions.list_sessions()  # sorted by updated_at desc
+    candidates: list[tuple[str, int, str]] = []  # (key, msg_count, updated_at)
+    for info in all_info[:9]:
+        key = info["key"]
+        session = sessions.get_or_create(key)
+        count = len(session.messages)
+        if count > 0:
+            candidates.append((key, count, info.get("updated_at", "")))
+
+    if not candidates:
         console.print("[dim]Starting new session.[/dim]")
         return default_key
 
-    # Load session to show info
-    session = sessions.get_or_create(default_key)
-    msg_count = len(session.messages)
-    if msg_count == 0:
-        return default_key
+    console.print("[dim]Existing sessions:[/dim]")
+    for i, (key, count, updated) in enumerate(candidates, 1):
+        try:
+            ts = _dt.fromisoformat(updated).strftime("%Y-%m-%d %H:%M")
+        except Exception:
+            ts = updated or "unknown"
+        console.print(f"  [bold]{i}[/bold] [cyan]{key}[/cyan] — {count} messages, last active {ts}")
 
-    updated = session.updated_at.strftime("%Y-%m-%d %H:%M") if session.updated_at else "unknown"
-    console.print(f"[dim]Found previous session ([cyan]{default_key}[/cyan]): "
-                  f"{msg_count} messages, last active {updated}[/dim]")
-    console.print("  [bold]1[/bold] Resume previous session")
-    console.print("  [bold]2[/bold] Start new session")
+    new_num = len(candidates) + 1
+    console.print(f"  [bold]{new_num}[/bold] Start new session")
+
     try:
-        choice = input("  Choose [1/2] (default: 1): ").strip()
+        choice = input(f"  Choose [1-{new_num}] (default: 1): ").strip()
     except (EOFError, KeyboardInterrupt):
         console.print()
         choice = "1"
 
-    if choice == "2":
-        # Archive old messages and clear
-        snapshot = session.messages[session.last_consolidated:]
-        session.clear()
-        sessions.save(session)
-        sessions.invalidate(session.key)
+    # "New session" chosen
+    if choice == str(new_num):
+        if sessions.session_exists(default_key):
+            s = sessions.get_or_create(default_key)
+            s.clear()
+            sessions.save(s)
+            sessions.invalidate(s.key)
         console.print("[dim]New session started.[/dim]")
-    else:
-        console.print(f"[dim]Resuming session ({msg_count} messages loaded).[/dim]")
+        return default_key
 
-    return default_key
+    # Parse numeric choice (default: 1 = most recent)
+    try:
+        idx = int(choice) - 1
+    except ValueError:
+        idx = 0
+
+    if not (0 <= idx < len(candidates)):
+        idx = 0
+
+    chosen_key, chosen_count, _ = candidates[idx]
+    console.print(f"[dim]Resuming session [cyan]{chosen_key}[/cyan] ({chosen_count} messages).[/dim]")
+    return chosen_key
 
 
 # ============================================================================
