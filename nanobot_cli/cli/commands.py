@@ -434,6 +434,48 @@ def _migrate_cron_store(config: "Config") -> None:
         shutil.move(str(legacy_path), str(new_path))
 
 
+def _prompt_session_choice(sessions: Any, default_key: str) -> str:
+    """Ask the user whether to resume an existing session or start a new one.
+
+    Returns the chosen session key (e.g. "cli:direct" or "cli:direct" with
+    the old session cleared).
+    """
+    from datetime import datetime as _dt
+
+    if not sessions.session_exists(default_key):
+        console.print("[dim]Starting new session.[/dim]")
+        return default_key
+
+    # Load session to show info
+    session = sessions.get_or_create(default_key)
+    msg_count = len(session.messages)
+    if msg_count == 0:
+        return default_key
+
+    updated = session.updated_at.strftime("%Y-%m-%d %H:%M") if session.updated_at else "unknown"
+    console.print(f"[dim]Found previous session ([cyan]{default_key}[/cyan]): "
+                  f"{msg_count} messages, last active {updated}[/dim]")
+    console.print("  [bold]1[/bold] Resume previous session")
+    console.print("  [bold]2[/bold] Start new session")
+    try:
+        choice = input("  Choose [1/2] (default: 1): ").strip()
+    except (EOFError, KeyboardInterrupt):
+        console.print()
+        choice = "1"
+
+    if choice == "2":
+        # Archive old messages and clear
+        snapshot = session.messages[session.last_consolidated:]
+        session.clear()
+        sessions.save(session)
+        sessions.invalidate(session.key)
+        console.print("[dim]New session started.[/dim]")
+    else:
+        console.print(f"[dim]Resuming session ({msg_count} messages loaded).[/dim]")
+
+    return default_key
+
+
 # ============================================================================
 # Agent Commands
 # ============================================================================
@@ -492,12 +534,21 @@ def agent(
         # Interactive mode - route through bus like other channels
         from nanobot_cli.bus.events import InboundMessage
         _init_prompt_session()
-        console.print(f"{__logo__} Interactive mode (type [bold]exit[/bold] or [bold]Ctrl+C[/bold] to quit)\n")
 
         if ":" in session_id:
             cli_channel, cli_chat_id = session_id.split(":", 1)
         else:
             cli_channel, cli_chat_id = "cli", session_id
+
+        # Ask user whether to resume the previous session or start fresh.
+        session_key = f"{cli_channel}:{cli_chat_id}"
+        session_id = _prompt_session_choice(agent_loop.sessions, session_key)
+        if ":" in session_id:
+            cli_channel, cli_chat_id = session_id.split(":", 1)
+        else:
+            cli_channel, cli_chat_id = "cli", session_id
+
+        console.print(f"{__logo__} Interactive mode (type [bold]exit[/bold] or [bold]Ctrl+C[/bold] to quit)\n")
 
         def _handle_signal(signum, frame):
             sig_name = signal.Signals(signum).name

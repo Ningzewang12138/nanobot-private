@@ -1085,3 +1085,98 @@ class TestAgentRunnerLengthRecovery:
         # Huge context window — threshold should never be hit.
         result = runner._maybe_compact_messages(msgs, context_window_tokens=10_000_000)
         assert result is msgs, "Should return the same list object when no compaction needed"
+
+
+# ===========================================================================
+# J. MCP priority dispatch and session prompt
+# ===========================================================================
+
+
+class TestMcpPriorityDispatch:
+    """/mcp and /mcp reload should both be priority commands."""
+
+    def test_mcp_list_is_priority(self):
+        from nanobot_cli.command import CommandRouter, register_builtin_commands
+        router = CommandRouter()
+        register_builtin_commands(router)
+        assert router.is_priority("/mcp"), "/mcp should be a priority command"
+
+    def test_mcp_reload_is_priority(self):
+        from nanobot_cli.command import CommandRouter, register_builtin_commands
+        router = CommandRouter()
+        register_builtin_commands(router)
+        assert router.is_priority("/mcp reload"), "/mcp reload should be a priority command"
+
+    def test_mcp_unknown_subcommand_is_priority(self):
+        from nanobot_cli.command import CommandRouter, register_builtin_commands
+        router = CommandRouter()
+        register_builtin_commands(router)
+        assert router.is_priority("/mcp status"), "Any /mcp subcommand should be priority"
+
+    @pytest.mark.asyncio
+    async def test_mcp_reload_dispatches_via_priority(self):
+        """dispatch_priority should handle /mcp reload (not only dispatch)."""
+        from nanobot_cli.command import CommandRouter, CommandContext, register_builtin_commands
+        from nanobot_cli.bus.events import InboundMessage
+        from unittest.mock import AsyncMock
+
+        router = CommandRouter()
+        register_builtin_commands(router)
+
+        mock_loop = AsyncMock()
+        mock_loop.get_mcp_status.return_value = []
+        msg = InboundMessage(
+            channel="cli", sender_id="user", chat_id="direct",
+            content="/mcp reload",
+        )
+        ctx = CommandContext(
+            msg=msg, session=None, key="cli:direct",
+            raw="/mcp reload", loop=mock_loop,
+        )
+        result = await router.dispatch_priority(ctx)
+        assert result is not None, "Priority dispatch should handle /mcp reload"
+
+
+class TestSessionPrompt:
+    """Session selection prompt logic tests."""
+
+    def test_no_prompt_for_nonexistent_session(self):
+        """When no session exists, returns default key without prompt."""
+        from nanobot_cli.cli.commands import _prompt_session_choice
+        sm = InMemorySessionManager()
+        key = _prompt_session_choice(sm, "cli:direct")
+        assert key == "cli:direct"
+
+    def test_no_prompt_for_empty_session(self):
+        """When session has 0 messages, returns default key without prompt."""
+        from nanobot_cli.cli.commands import _prompt_session_choice
+        sm = InMemorySessionManager()
+        sm.get_or_create("cli:direct")  # empty session
+        key = _prompt_session_choice(sm, "cli:direct")
+        assert key == "cli:direct"
+
+    def test_resume_session_on_default_choice(self, monkeypatch):
+        """When user hits Enter (default=1), session is preserved."""
+        from nanobot_cli.cli.commands import _prompt_session_choice
+        sm = InMemorySessionManager()
+        s = sm.get_or_create("cli:direct")
+        s.add_message("user", "Hello")
+        s.add_message("assistant", "Hi!")
+
+        monkeypatch.setattr("builtins.input", lambda _prompt: "")
+        key = _prompt_session_choice(sm, "cli:direct")
+        assert key == "cli:direct"
+        assert len(sm.get_or_create("cli:direct").messages) == 2
+
+    def test_new_session_clears_messages(self, monkeypatch):
+        """When user chooses '2', session messages are cleared."""
+        from nanobot_cli.cli.commands import _prompt_session_choice
+        sm = InMemorySessionManager()
+        s = sm.get_or_create("cli:direct")
+        s.add_message("user", "Old message")
+        s.add_message("assistant", "Old reply")
+
+        monkeypatch.setattr("builtins.input", lambda _prompt: "2")
+        key = _prompt_session_choice(sm, "cli:direct")
+        assert key == "cli:direct"
+        assert len(sm.get_or_create("cli:direct").messages) == 0

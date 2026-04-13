@@ -474,8 +474,10 @@ class AgentLoop:
                     self._mcp_check_counter = 0
                     try:
                         await self._maybe_auto_reload_mcp()
-                    except Exception:
+                    except BaseException as exc:
                         logger.debug("MCP auto-reload check failed", exc_info=True)
+                        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                            raise
                 continue
             except asyncio.CancelledError:
                 # Preserve real task cancellation so shutdown can complete cleanly.
@@ -489,10 +491,22 @@ class AgentLoop:
 
             raw = msg.content.strip()
             if self.commands.is_priority(raw):
-                ctx = CommandContext(msg=msg, session=None, key=msg.session_key, raw=raw, loop=self)
-                result = await self.commands.dispatch_priority(ctx)
-                if result:
-                    await self.bus.publish_outbound(result)
+                try:
+                    ctx = CommandContext(msg=msg, session=None, key=msg.session_key, raw=raw, loop=self)
+                    result = await self.commands.dispatch_priority(ctx)
+                    if result:
+                        await self.bus.publish_outbound(result)
+                except BaseException as exc:
+                    logger.error("Priority command failed: {}", exc)
+                    try:
+                        await self.bus.publish_outbound(OutboundMessage(
+                            channel=msg.channel, chat_id=msg.chat_id,
+                            content=f"Command error: {exc}",
+                        ))
+                    except Exception:
+                        pass
+                    if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                        raise
                 continue
             task = asyncio.create_task(self._dispatch(msg))
             self._active_tasks.setdefault(msg.session_key, []).append(task)
@@ -656,6 +670,14 @@ class AgentLoop:
                 self._mcp_stack = None
                 return {"status": "error", "error": str(e), "tools_removed": len(old_tools)}
 
+            # Sync config mtime so auto-reload won't re-trigger for
+            # the same config that was just loaded by /mcp reload.
+            try:
+                from nanobot_cli.config.loader import get_config_path
+                self._mcp_config_mtime = get_config_path().stat().st_mtime
+            except OSError:
+                pass
+
             new_tools = [n for n in self.tools.tool_names if n.startswith("mcp_")]
             return {
                 "status": "ok",
@@ -761,8 +783,10 @@ class AgentLoop:
             return False
         try:
             await self._maybe_auto_reload_mcp()
-        except Exception:
+        except BaseException as exc:
             logger.debug("MCP config check failed", exc_info=True)
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
             return False
         return True
 

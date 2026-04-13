@@ -156,11 +156,13 @@ def register_builtin_commands(router: CommandRouter) -> None:
     """Register the default set of slash commands."""
     router.priority("/stop", cmd_stop)
     router.priority("/restart", cmd_restart)
-    # /mcp (list) is priority — instant, never blocks run().
-    # /mcp reload goes through normal dispatch (it involves slow I/O).
+    # /mcp (list) and /mcp reload are both priority — handled before the
+    # dispatch lock so they never block the run() loop or go through
+    # the full _process_message pipeline.
     router.priority("/mcp", cmd_mcp)
-    # Also register as exact so that process_direct() → dispatch() finds it
-    # in serve mode (dispatch only checks exact/prefix, not priority).
+    router.priority_prefix("/mcp ", cmd_mcp)
+    # Also register as exact/prefix so that process_direct() → dispatch()
+    # finds it in serve mode (dispatch only checks exact/prefix, not priority).
     router.exact("/mcp", cmd_mcp)
     router.prefix("/mcp ", cmd_mcp)
     router.exact("/new", cmd_new)
