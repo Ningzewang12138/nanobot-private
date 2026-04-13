@@ -798,8 +798,11 @@ class AgentLoop:
 
     def _remove_active_task(self, key: str, task: asyncio.Task) -> None:
         tasks = self._active_tasks.get(key)
-        if tasks and task in tasks:
-            tasks.remove(task)
+        if tasks:
+            try:
+                tasks.remove(task)
+            except ValueError:
+                pass  # Already removed by cancel_session_tasks
 
     # -- AgentLoopFacade properties (F11) --
 

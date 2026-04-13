@@ -190,7 +190,9 @@ class AgentRunner:
                         await hook.on_stream_end(context, resuming=False)
                     error = f"Error: {type(fatal_error).__name__}: {fatal_error}"
                     stop_reason = "tool_error"
+                    final_content = spec.error_message or _DEFAULT_ERROR_MESSAGE
                     context.error = error
+                    context.final_content = final_content
                     context.stop_reason = stop_reason
                     await hook.after_iteration(context)
                     break
@@ -329,13 +331,14 @@ class AgentRunner:
             await hook.after_iteration(context)
             break
         else:
-            # Last iteration ended with tool_calls + on_stream_end(resuming=True).
-            # Close the stream cleanly before returning.
+            # Loop exhausted max iterations. Close stream if open and return.
             if hook.wants_streaming():
                 await hook.on_stream_end(context, resuming=False)
             stop_reason = "max_iterations"
             template = spec.max_iterations_message or _DEFAULT_MAX_ITERATIONS_MESSAGE
             final_content = template.format(max_iterations=spec.max_iterations)
+            context.final_content = final_content
+            context.stop_reason = stop_reason
 
         return AgentRunResult(
             final_content=final_content,

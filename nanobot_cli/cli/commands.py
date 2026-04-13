@@ -73,7 +73,6 @@ class _SlashCompleter:
         from prompt_toolkit.completion import Completion
 
         text = document.text_before_cursor
-        # Only activate when the line starts with '/'
         if not text.startswith("/"):
             return
 
@@ -85,6 +84,13 @@ class _SlashCompleter:
                     start_position=-len(text),
                     display_meta=desc,
                 )
+
+    # Satisfy prompt_toolkit's Completer protocol without importing at module
+    # level.  prompt_toolkit checks for get_completions (duck-typing), and the
+    # async wrapper is only needed if the caller uses get_completions_async.
+    async def get_completions_async(self, document, complete_event):
+        for c in self.get_completions(document, complete_event):
+            yield c
 
 
 def _flush_pending_tty_input() -> None:

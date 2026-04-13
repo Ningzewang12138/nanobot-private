@@ -257,7 +257,7 @@ class TestChatStream:
 
         error = [e for e in events if e["type"] == "error"]
         assert len(error) == 1
-        assert "LLM failed" in error[0]["error"]
+        assert "Internal server error" in error[0]["error"]
         assert not any(e["type"] == "done" for e in events)
 
     async def test_stream_session_id_in_done(self, client: httpx.AsyncClient):

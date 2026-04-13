@@ -280,8 +280,8 @@ def create_app(agent_loop, session_manager, api_config=None, bus=None) -> FastAP
                     chat_id=sid,
                 )
         except BaseException as exc:
-            logger.error("Sync /chat failed: {}", exc)
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            logger.exception("Sync /chat failed")
+            raise HTTPException(status_code=500, detail="Internal server error") from exc
 
         content = response.content if response else ""
         meta = response.metadata if response else {}
@@ -345,7 +345,7 @@ def create_app(agent_loop, session_manager, api_config=None, bus=None) -> FastAP
                     # SSE connection hangs indefinitely.
                     logger.exception("Agent error during streaming")
                     try:
-                        await queue.put({"type": "error", "error": str(exc)})
+                        await queue.put({"type": "error", "error": "Internal server error"})
                     except Exception:
                         pass  # queue itself broken — nothing we can do
                     if isinstance(exc, (KeyboardInterrupt, SystemExit)):

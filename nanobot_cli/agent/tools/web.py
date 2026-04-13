@@ -337,9 +337,8 @@ class WebFetchTool(Tool):
                 redir_ok, redir_err = await validate_resolved_url(str(r.url))
                 if not redir_ok:
                     return json.dumps({"error": f"Redirect blocked: {redir_err}", "url": url}, ensure_ascii=False)
-
-                await r.aread()
                 r.raise_for_status()
+                await r.aread()
 
             ctype = r.headers.get("content-type", "")
             if ctype.startswith("image/"):
