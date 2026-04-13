@@ -53,6 +53,39 @@ EXIT_COMMANDS = {"exit", "quit", "/exit", "/quit", ":q"}
 _PROMPT_SESSION: PromptSession | None = None
 _SAVED_TERM_ATTRS = None  # original termios settings, restored on exit
 
+# Slash command definitions: (command, description).
+# Order determines display order in the completion menu.
+_SLASH_COMMANDS: list[tuple[str, str]] = [
+    ("/new",         "Start a new conversation"),
+    ("/stop",        "Stop the current task"),
+    ("/status",      "Show bot status"),
+    ("/mcp",         "List MCP server connections"),
+    ("/mcp reload",  "Reload MCP servers from config"),
+    ("/restart",     "Restart the bot"),
+    ("/help",        "Show available commands"),
+]
+
+
+class _SlashCompleter:
+    """prompt_toolkit Completer that shows slash commands when input starts with '/'."""
+
+    def get_completions(self, document, complete_event):
+        from prompt_toolkit.completion import Completion
+
+        text = document.text_before_cursor
+        # Only activate when the line starts with '/'
+        if not text.startswith("/"):
+            return
+
+        text_lower = text.lower()
+        for cmd, desc in _SLASH_COMMANDS:
+            if cmd.lower().startswith(text_lower):
+                yield Completion(
+                    cmd,
+                    start_position=-len(text),
+                    display_meta=desc,
+                )
+
 
 def _flush_pending_tty_input() -> None:
     """Drop unread keypresses typed while the model was generating output."""
@@ -113,6 +146,8 @@ def _init_prompt_session() -> None:
         history=FileHistory(str(history_file)),
         enable_open_in_editor=False,
         multiline=False,   # Enter submits (single line mode)
+        completer=_SlashCompleter(),
+        complete_while_typing=True,
     )
 
 

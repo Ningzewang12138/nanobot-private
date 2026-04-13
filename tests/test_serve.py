@@ -1220,3 +1220,56 @@ class TestSessionPrompt:
         monkeypatch.setattr("builtins.input", lambda _prompt: "3")
         key = _prompt_session_choice(sm, "cli:direct")
         assert key == "cli:direct"
+
+
+# ===========================================================================
+# K. Slash command completer
+# ===========================================================================
+
+
+class TestSlashCompleter:
+    """_SlashCompleter should suggest commands when input starts with '/'."""
+
+    def _complete(self, text: str) -> list[str]:
+        from prompt_toolkit.document import Document
+        from nanobot_cli.cli.commands import _SlashCompleter
+        completer = _SlashCompleter()
+        doc = Document(text, cursor_position=len(text))
+        return [c.text for c in completer.get_completions(doc, None)]
+
+    def test_slash_shows_all_commands(self):
+        results = self._complete("/")
+        assert "/new" in results
+        assert "/stop" in results
+        assert "/mcp" in results
+        assert "/mcp reload" in results
+        assert "/help" in results
+        assert "/status" in results
+        assert "/restart" in results
+
+    def test_prefix_filters(self):
+        results = self._complete("/mc")
+        assert "/mcp" in results
+        assert "/mcp reload" in results
+        assert "/new" not in results
+
+    def test_full_command_still_matches(self):
+        results = self._complete("/new")
+        assert results == ["/new"]
+
+    def test_no_completions_without_slash(self):
+        assert self._complete("hello") == []
+        assert self._complete("") == []
+
+    def test_case_insensitive(self):
+        results = self._complete("/MC")
+        assert "/mcp" in results
+
+    def test_completions_have_descriptions(self):
+        from prompt_toolkit.document import Document
+        from nanobot_cli.cli.commands import _SlashCompleter
+        completer = _SlashCompleter()
+        doc = Document("/new", cursor_position=4)
+        completions = list(completer.get_completions(doc, None))
+        assert len(completions) == 1
+        assert completions[0].display_meta is not None
