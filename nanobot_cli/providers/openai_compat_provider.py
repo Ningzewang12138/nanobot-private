@@ -59,6 +59,24 @@ def _coerce_dict(value: Any) -> dict[str, Any] | None:
     return None
 
 
+def _parse_tool_call(tc: Any) -> ToolCallRequest:
+    """Parse a single tool call from either an SDK object or a raw dict."""
+    fn = _get(tc, "function") or {}
+    name = str(_get(fn, "name") or "")
+    args = _get(fn, "arguments") or {}
+    if isinstance(args, str):
+        args = json_repair.loads(args)
+    ec, prov, fn_prov = _extract_tc_extras(tc)
+    return ToolCallRequest(
+        id=_short_tool_id(),
+        name=name,
+        arguments=args if isinstance(args, dict) else {},
+        extra_content=ec,
+        provider_specific_fields=prov,
+        function_provider_specific_fields=fn_prov,
+    )
+
+
 def _extract_tc_extras(tc: Any) -> tuple[
     dict[str, Any] | None,
     dict[str, Any] | None,
@@ -386,22 +404,7 @@ class OpenAICompatProvider(LLMProvider):
                 if not reasoning_content:
                     reasoning_content = m.get("reasoning_content")
 
-            parsed_tool_calls = []
-            for tc in raw_tool_calls:
-                tc_map = self._maybe_mapping(tc) or {}
-                fn = self._maybe_mapping(tc_map.get("function")) or {}
-                args = fn.get("arguments", {})
-                if isinstance(args, str):
-                    args = json_repair.loads(args)
-                ec, prov, fn_prov = _extract_tc_extras(tc)
-                parsed_tool_calls.append(ToolCallRequest(
-                    id=_short_tool_id(),
-                    name=str(fn.get("name") or ""),
-                    arguments=args if isinstance(args, dict) else {},
-                    extra_content=ec,
-                    provider_specific_fields=prov,
-                    function_provider_specific_fields=fn_prov,
-                ))
+            parsed_tool_calls = [_parse_tool_call(tc) for tc in raw_tool_calls]
 
             return LLMResponse(
                 content=content,
@@ -429,20 +432,7 @@ class OpenAICompatProvider(LLMProvider):
             if not content and m.content:
                 content = m.content
 
-        tool_calls = []
-        for tc in raw_tool_calls:
-            args = tc.function.arguments
-            if isinstance(args, str):
-                args = json_repair.loads(args)
-            ec, prov, fn_prov = _extract_tc_extras(tc)
-            tool_calls.append(ToolCallRequest(
-                id=_short_tool_id(),
-                name=tc.function.name,
-                arguments=args,
-                extra_content=ec,
-                provider_specific_fields=prov,
-                function_provider_specific_fields=fn_prov,
-            ))
+        tool_calls = [_parse_tool_call(tc) for tc in raw_tool_calls]
 
         return LLMResponse(
             content=content,

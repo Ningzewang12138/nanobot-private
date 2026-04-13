@@ -203,6 +203,15 @@ class AgentLoop:
                 CronTool(self.cron_service, default_timezone=self.context.timezone or "UTC")
             )
 
+    def _cleanup_failed_mcp(self) -> None:
+        """Remove partially-registered MCP tools and tear down the stack."""
+        for n in list(self.tools.tool_names):
+            if n.startswith("mcp_"):
+                self.tools.unregister(n)
+        if self._mcp_stack is not None:
+            self._close_mcp_stack_bg(self._mcp_stack)
+            self._mcp_stack = None
+
     async def _connect_mcp(self) -> None:
         """Connect to configured MCP servers (one-time, lazy). Uses asyncio.Lock (F7)."""
         if self._mcp_connected or not self._mcp_servers:
@@ -221,19 +230,10 @@ class AgentLoop:
                 self._mcp_connected = True
             except asyncio.TimeoutError:
                 logger.error("MCP server connection timed out after 30 s")
-                # Clean up partially-registered tools from the failed attempt
-                for n in list(self.tools.tool_names):
-                    if n.startswith("mcp_"):
-                        self.tools.unregister(n)
-                self._close_mcp_stack_bg(self._mcp_stack)
-                self._mcp_stack = None
+                self._cleanup_failed_mcp()
             except BaseException as e:
                 logger.error("Failed to connect MCP servers (will retry next message): {}", e)
-                for n in list(self.tools.tool_names):
-                    if n.startswith("mcp_"):
-                        self.tools.unregister(n)
-                self._close_mcp_stack_bg(self._mcp_stack)
-                self._mcp_stack = None
+                self._cleanup_failed_mcp()
 
     def _set_tool_context(self, channel: str, chat_id: str, message_id: str | None = None) -> None:
         """Update context for all tools that need routing info (F30: typed dispatch)."""
@@ -650,12 +650,7 @@ class AgentLoop:
                 self._mcp_connected = True
             except asyncio.TimeoutError:
                 logger.error("MCP reconnection timed out after 30 s")
-                # Clean up partially-registered tools from the failed attempt
-                for n in list(self.tools.tool_names):
-                    if n.startswith("mcp_"):
-                        self.tools.unregister(n)
-                self._close_mcp_stack_bg(self._mcp_stack)
-                self._mcp_stack = None
+                self._cleanup_failed_mcp()
                 return {
                     "status": "error",
                     "error": "Connection timed out (30 s)",
@@ -663,11 +658,7 @@ class AgentLoop:
                 }
             except BaseException as e:
                 logger.error("Failed to reconnect MCP servers: {}", e)
-                for n in list(self.tools.tool_names):
-                    if n.startswith("mcp_"):
-                        self.tools.unregister(n)
-                self._close_mcp_stack_bg(self._mcp_stack)
-                self._mcp_stack = None
+                self._cleanup_failed_mcp()
                 return {"status": "error", "error": str(e), "tools_removed": len(old_tools)}
 
             # Sync config mtime so auto-reload won't re-trigger for

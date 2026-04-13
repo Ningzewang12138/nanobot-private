@@ -27,10 +27,6 @@ class ToolRegistry:
         """Get a tool by name."""
         return self._tools.get(name)
 
-    def has(self, name: str) -> bool:
-        """Check if a tool is registered."""
-        return name in self._tools
-
     def get_definitions(self) -> list[dict[str, Any]]:
         """Get all tool definitions in OpenAI format."""
         return [tool.to_schema() for tool in self._tools.values()]
