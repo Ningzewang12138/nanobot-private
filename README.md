@@ -71,7 +71,7 @@ nanobot-cli provider login <name>      # OAuth login for a provider
 | `/stop` | Stop the current task |
 | `/status` | Show bot status |
 | `/mcp` | List MCP server connections |
-| `/mcp reload` | Reload MCP servers from config |
+| `/mcp reload` | Reload MCP servers from config (non-blocking) |
 | `/restart` | Restart the bot |
 | `/help` | Show available commands |
 
@@ -386,7 +386,7 @@ nanobot-cli onboard --wizard           # 初始化配置
 | `/stop` | 停止当前任务 |
 | `/status` | 查看机器人状态 |
 | `/mcp` | 列出 MCP 服务器连接 |
-| `/mcp reload` | 从配置重载 MCP 服务器 |
+| `/mcp reload` | 从配置重载 MCP 服务器（非阻塞） |
 | `/restart` | 重启机器人 |
 | `/help` | 显示可用命令 |
 
