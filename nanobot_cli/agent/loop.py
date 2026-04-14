@@ -597,13 +597,16 @@ class AgentLoop:
         Never awaits, never cancels — the cleanup task runs in the background
         until it finishes on its own.  This avoids *all* event-loop corruption
         from anyio cancel-scope teardown on Windows.
+
+        A 10 s timeout prevents zombie tasks when subprocess termination
+        hangs (common on Windows with flaky MCP servers).
         """
         if stack is None:
             return
 
         async def _do_close() -> None:
             try:
-                await stack.aclose()
+                await asyncio.wait_for(stack.aclose(), timeout=10.0)
             except BaseException:
                 pass
 
