@@ -1115,16 +1115,17 @@ class TestMcpPriorityDispatch:
 
     @pytest.mark.asyncio
     async def test_mcp_reload_dispatches_via_priority(self):
-        """dispatch_priority should handle /mcp reload (not only dispatch)."""
+        """dispatch_priority should handle /mcp reload and return immediately."""
         from nanobot_cli.command import CommandRouter, CommandContext, register_builtin_commands
         from nanobot_cli.bus.events import InboundMessage
-        from unittest.mock import AsyncMock
+        from unittest.mock import AsyncMock, MagicMock
 
         router = CommandRouter()
         register_builtin_commands(router)
 
         mock_loop = AsyncMock()
         mock_loop.get_mcp_status.return_value = []
+        mock_loop.schedule_background = MagicMock()
         msg = InboundMessage(
             channel="cli", sender_id="user", chat_id="direct",
             content="/mcp reload",
@@ -1135,6 +1136,9 @@ class TestMcpPriorityDispatch:
         )
         result = await router.dispatch_priority(ctx)
         assert result is not None, "Priority dispatch should handle /mcp reload"
+        # Reload is now non-blocking: returns immediate ack, actual reload in background
+        assert "Reloading" in result.content
+        mock_loop.schedule_background.assert_called_once()
 
 
 class TestSessionPrompt:

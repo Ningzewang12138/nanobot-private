@@ -43,6 +43,7 @@ class AgentLoopFacade(Protocol):
     sessions: SessionManager
     subagents: SubagentManager
     memory_consolidator: MemoryConsolidator
+    bus: MessageBus
 
     @property
     def start_time(self) -> float: ...
@@ -489,28 +490,36 @@ class AgentLoop:
                 logger.warning("Error consuming inbound message: {}, continuing...", e)
                 continue
 
-            raw = msg.content.strip()
-            if self.commands.is_priority(raw):
-                try:
-                    ctx = CommandContext(msg=msg, session=None, key=msg.session_key, raw=raw, loop=self)
-                    result = await self.commands.dispatch_priority(ctx)
-                    if result:
-                        await self.bus.publish_outbound(result)
-                except BaseException as exc:
-                    logger.error("Priority command failed: {}", exc)
+            try:
+                raw = msg.content.strip()
+                if self.commands.is_priority(raw):
                     try:
-                        await self.bus.publish_outbound(OutboundMessage(
-                            channel=msg.channel, chat_id=msg.chat_id,
-                            content=f"Command error: {exc}",
-                        ))
-                    except Exception:
-                        pass
-                    if isinstance(exc, (KeyboardInterrupt, SystemExit)):
-                        raise
-                continue
-            task = asyncio.create_task(self._dispatch(msg))
-            self._active_tasks.setdefault(msg.session_key, []).append(task)
-            task.add_done_callback(lambda t, k=msg.session_key: self._remove_active_task(k, t))
+                        ctx = CommandContext(msg=msg, session=None, key=msg.session_key, raw=raw, loop=self)
+                        result = await self.commands.dispatch_priority(ctx)
+                        if result:
+                            await self.bus.publish_outbound(result)
+                    except BaseException as exc:
+                        logger.error("Priority command failed: {}", exc)
+                        try:
+                            await self.bus.publish_outbound(OutboundMessage(
+                                channel=msg.channel, chat_id=msg.chat_id,
+                                content=f"Command error: {exc}",
+                            ))
+                        except BaseException:
+                            pass
+                        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                            raise
+                    continue
+                task = asyncio.create_task(self._dispatch(msg))
+                self._active_tasks.setdefault(msg.session_key, []).append(task)
+                task.add_done_callback(lambda t, k=msg.session_key: self._remove_active_task(k, t))
+            except BaseException as exc:
+                # Safety net: never let any exception crash the run() loop.
+                # Without this, a stray CancelledError from MCP/anyio would
+                # kill the loop and hang ALL subsequent commands.
+                logger.error("Unhandled error in message dispatch: {}", exc, exc_info=True)
+                if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                    raise
 
     async def _dispatch(self, msg: InboundMessage) -> None:
         """Process a message: per-session serial, cross-session concurrent."""

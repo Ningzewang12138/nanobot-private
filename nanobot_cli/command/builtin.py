@@ -103,22 +103,37 @@ async def cmd_mcp(ctx: CommandContext) -> OutboundMessage:
             content = "\n".join(lines)
 
     elif args == "reload":
-        from nanobot_cli.config.loader import load_config
+        # Spawn reload in background so the priority dispatch returns
+        # immediately and never blocks the run() loop.  The result is
+        # delivered as a separate outbound message when the reload finishes.
+        async def _bg_reload():
+            from nanobot_cli.config.loader import load_config
+            try:
+                config = load_config()
+                result = await loop.reload_mcp(config.tools.mcp_servers)
+                if result["status"] == "ok":
+                    body = (
+                        f"MCP servers reloaded.\n"
+                        f"  Removed: {result['tools_removed']} tools\n"
+                        f"  Registered: {result['tools_registered']} tools\n"
+                        f"  Servers: {', '.join(result.get('servers', [])) or '(none)'}"
+                    )
+                else:
+                    body = f"MCP reload failed: {result.get('error', 'unknown error')}"
+            except BaseException as e:
+                if isinstance(e, (KeyboardInterrupt, SystemExit)):
+                    raise
+                body = f"Error reloading MCP servers: {e}"
+            try:
+                await loop.bus.publish_outbound(OutboundMessage(
+                    channel=msg.channel, chat_id=msg.chat_id, content=body,
+                    metadata={"render_as": "text"},
+                ))
+            except BaseException:
+                pass
 
-        try:
-            config = load_config()
-            result = await loop.reload_mcp(config.tools.mcp_servers)
-            if result["status"] == "ok":
-                content = (
-                    f"MCP servers reloaded.\n"
-                    f"  Removed: {result['tools_removed']} tools\n"
-                    f"  Registered: {result['tools_registered']} tools\n"
-                    f"  Servers: {', '.join(result.get('servers', [])) or '(none)'}"
-                )
-            else:
-                content = f"MCP reload failed: {result.get('error', 'unknown error')}"
-        except Exception as e:
-            content = f"Error reloading MCP servers: {e}"
+        loop.schedule_background(_bg_reload())
+        content = "Reloading MCP servers..."
 
     else:
         content = (
