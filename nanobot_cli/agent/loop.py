@@ -160,6 +160,7 @@ class AgentLoop:
         self._mcp_stack: AsyncExitStack | None = None
         self._mcp_connected = False
         self._mcp_lock = asyncio.Lock()  # F7: replace boolean flag with proper lock
+        self._mcp_retry_after: float = 0.0  # earliest monotonic time to retry MCP connection
         self._mcp_config_mtime: float = 0.0  # last-seen config mtime for auto-reload
         self._mcp_check_counter: int = 0  # throttle config checks in run() loop
         self._active_tasks: dict[str, list[asyncio.Task]] = {}  # session_key -> tasks
@@ -213,12 +214,25 @@ class AgentLoop:
             self._close_mcp_stack_bg(self._mcp_stack)
             self._mcp_stack = None
 
-    async def _connect_mcp(self) -> None:
-        """Connect to configured MCP servers (one-time, lazy). Uses asyncio.Lock (F7)."""
+    async def _connect_mcp(self, *, called_from_run: bool = False) -> None:
+        """Connect to configured MCP servers (one-time, lazy). Uses asyncio.Lock (F7).
+
+        After a failed attempt, backs off for 30 s so that individual API
+        requests are not blocked for the full connection timeout on every call.
+        The ``called_from_run`` flag is True only for the initial boot attempt
+        inside ``run()``; those always run without backoff.
+        """
         if self._mcp_connected or not self._mcp_servers:
+            return
+        # Backoff: skip if we failed recently (unless this is the boot call).
+        if not called_from_run and time.monotonic() < self._mcp_retry_after:
             return
         async with self._mcp_lock:
             if self._mcp_connected:
+                return
+            # Re-check backoff inside the lock (another task may have failed
+            # while we were waiting for the lock).
+            if not called_from_run and time.monotonic() < self._mcp_retry_after:
                 return
             from nanobot_cli.agent.tools.mcp import connect_mcp_servers
             try:
@@ -226,15 +240,18 @@ class AgentLoop:
                 await self._mcp_stack.__aenter__()
                 await asyncio.wait_for(
                     connect_mcp_servers(self._mcp_servers, self.tools, self._mcp_stack),
-                    timeout=30.0,
+                    timeout=10.0,
                 )
                 self._mcp_connected = True
+                self._mcp_retry_after = 0.0
             except asyncio.TimeoutError:
-                logger.error("MCP server connection timed out after 30 s")
+                logger.error("MCP server connection timed out after 10 s")
                 self._cleanup_failed_mcp()
+                self._mcp_retry_after = time.monotonic() + 30.0
             except BaseException as e:
-                logger.error("Failed to connect MCP servers (will retry next message): {}", e)
+                logger.error("Failed to connect MCP servers (will retry in 30 s): {}", e)
                 self._cleanup_failed_mcp()
+                self._mcp_retry_after = time.monotonic() + 30.0
 
     def _set_tool_context(self, channel: str, chat_id: str, message_id: str | None = None) -> None:
         """Update context for all tools that need routing info (F30: typed dispatch)."""
@@ -456,7 +473,7 @@ class AgentLoop:
     async def run(self) -> None:
         """Run the agent loop, dispatching messages as tasks to stay responsive to /stop."""
         self._running = True
-        await self._connect_mcp()
+        await self._connect_mcp(called_from_run=True)
         # Snapshot initial config mtime so auto-reload doesn't fire immediately.
         try:
             from nanobot_cli.config.loader import get_config_path
@@ -629,7 +646,8 @@ class AgentLoop:
         """Disconnect current MCP servers and reconnect with updated config.
 
         Old stack is closed fire-and-forget so it never blocks.
-        New connection has a 30 s timeout.
+        New connection has a 10 s timeout.  Resets the backoff timer so
+        subsequent requests don't skip connection attempts.
         """
         async with self._mcp_lock:
             old_tools = [n for n in self.tools.tool_names if n.startswith("mcp_")]
@@ -640,6 +658,7 @@ class AgentLoop:
             self._close_mcp_stack_bg(self._mcp_stack)
             self._mcp_stack = None
             self._mcp_connected = False
+            self._mcp_retry_after = 0.0  # reset backoff — explicit reload
 
             if mcp_servers is not None:
                 self._mcp_servers = mcp_servers
@@ -657,20 +676,23 @@ class AgentLoop:
                 await self._mcp_stack.__aenter__()
                 await asyncio.wait_for(
                     connect_mcp_servers(self._mcp_servers, self.tools, self._mcp_stack),
-                    timeout=30.0,
+                    timeout=10.0,
                 )
                 self._mcp_connected = True
+                self._mcp_retry_after = 0.0
             except asyncio.TimeoutError:
-                logger.error("MCP reconnection timed out after 30 s")
+                logger.error("MCP reconnection timed out after 10 s")
                 self._cleanup_failed_mcp()
+                self._mcp_retry_after = time.monotonic() + 30.0
                 return {
                     "status": "error",
-                    "error": "Connection timed out (30 s)",
+                    "error": "Connection timed out (10 s)",
                     "tools_removed": len(old_tools),
                 }
             except BaseException as e:
                 logger.error("Failed to reconnect MCP servers: {}", e)
                 self._cleanup_failed_mcp()
+                self._mcp_retry_after = time.monotonic() + 30.0
                 return {"status": "error", "error": str(e), "tools_removed": len(old_tools)}
 
             # Sync config mtime so auto-reload won't re-trigger for
@@ -1019,12 +1041,26 @@ class AgentLoop:
         on_progress: Callable[[str], Awaitable[None]] | None = None,
         on_stream: Callable[[str], Awaitable[None]] | None = None,
         on_stream_end: Callable[..., Awaitable[None]] | None = None,
+        *,
+        blocking_mcp: bool = False,
     ) -> OutboundMessage | None:
-        """Process a message directly and return the outbound payload."""
+        """Process a message directly and return the outbound payload.
+
+        When ``blocking_mcp`` is False (the default, used in serve mode),
+        MCP connection is attempted in the background so the request is
+        never delayed.  When True (used in CLI single-message mode), the
+        call blocks until MCP servers are connected or time out.
+        """
         t0 = time.monotonic()
         # Detect config changes so tool list is always up-to-date.
         await self.check_mcp_config()
-        await self._connect_mcp()
+        if blocking_mcp:
+            await self._connect_mcp()
+        elif not self._mcp_connected and self._mcp_servers:
+            # Non-blocking: kick off a background connection attempt so
+            # this request isn't delayed.
+            if not self._mcp_lock.locked():
+                self.schedule_background(self._connect_mcp())
         msg = InboundMessage(channel=channel, sender_id="user", chat_id=chat_id, content=content)
         result = await self._process_message(
             msg, session_key=session_key, on_progress=on_progress,

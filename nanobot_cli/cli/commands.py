@@ -577,6 +577,7 @@ def agent(
                 on_progress=_cli_progress,
                 on_stream=renderer.on_delta,
                 on_stream_end=renderer.on_end,
+                blocking_mcp=True,
             )
             if not renderer.streamed:
                 await renderer.close()
