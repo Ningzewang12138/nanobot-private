@@ -165,6 +165,14 @@ class AgentLoop:
         self._mcp_check_counter: int = 0  # throttle config checks in run() loop
         self._active_tasks: dict[str, list[asyncio.Task]] = {}  # session_key -> tasks
         self._background_tasks: set[asyncio.Task] = set()  # F8: set for safe discard
+        # F36: tracked separately so run() can fire MCP connect in background
+        # and close_mcp() can cancel it on shutdown without waiting for the
+        # 10-second connect timeout when MCP servers are unreachable.
+        self._mcp_connect_task: asyncio.Task | None = None
+        # F37: auto-reload (triggered by config.json mtime change) also runs
+        # as a background task so the run() idle tick never blocks on
+        # reload_mcp.  Tracked so we don't stack multiple auto-reloads.
+        self._auto_reload_task: asyncio.Task | None = None
         self._session_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()  # F5
         # NANOBOT_CLI_MAX_CONCURRENT_REQUESTS: <=0 means unlimited; default 3.
         _max = int(os.environ.get("NANOBOT_CLI_MAX_CONCURRENT_REQUESTS", "3"))
@@ -473,13 +481,23 @@ class AgentLoop:
     async def run(self) -> None:
         """Run the agent loop, dispatching messages as tasks to stay responsive to /stop."""
         self._running = True
-        await self._connect_mcp(called_from_run=True)
         # Snapshot initial config mtime so auto-reload doesn't fire immediately.
         try:
             from nanobot_cli.config.loader import get_config_path
             self._mcp_config_mtime = get_config_path().stat().st_mtime
         except OSError:
             pass
+        # F36: connect MCP in the background so the inbound message loop
+        # starts immediately.  Previously run() awaited _connect_mcp() here,
+        # which blocked message consumption for up to 10 seconds (the MCP
+        # connect timeout) when servers were offline — causing the user's
+        # first input to hang with no response.
+        if self._mcp_servers and (
+            self._mcp_connect_task is None or self._mcp_connect_task.done()
+        ):
+            self._mcp_connect_task = asyncio.create_task(
+                self._connect_mcp(called_from_run=True)
+            )
         logger.info("Agent loop started")
 
         while self._running:
@@ -490,12 +508,26 @@ class AgentLoop:
                 self._mcp_check_counter += 1
                 if self._mcp_check_counter >= 5:
                     self._mcp_check_counter = 0
-                    try:
-                        await self._maybe_auto_reload_mcp()
-                    except BaseException as exc:
-                        logger.debug("MCP auto-reload check failed", exc_info=True)
-                        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
-                            raise
+                    # F37: schedule auto-reload as a background task so run()
+                    # stays responsive.  Previously this was awaited inline —
+                    # if the reload needed to reconnect to an offline MCP
+                    # server, run() blocked for up to 10 s (the connect
+                    # timeout).  In the worst case — config changed while
+                    # /mcp reload's _bg_reload was still holding the MCP
+                    # lock — the inline call stacked two 10 s waits, freezing
+                    # the message loop for ~20 s and making every user input
+                    # after /mcp reload appear to "hang in thinking".
+                    if (
+                        self._auto_reload_task is None
+                        or self._auto_reload_task.done()
+                    ):
+                        self._auto_reload_task = asyncio.create_task(
+                            self._safe_maybe_auto_reload_mcp()
+                        )
+                        self._background_tasks.add(self._auto_reload_task)
+                        self._auto_reload_task.add_done_callback(
+                            self._background_tasks.discard
+                        )
                 continue
             except asyncio.CancelledError:
                 # Preserve real task cancellation so shutdown can complete cleanly.
@@ -632,8 +664,47 @@ class AgentLoop:
 
     async def close_mcp(self) -> None:
         """Drain pending background archives, then close MCP connections."""
+        # F36: cancel in-flight MCP connect so shutdown isn't delayed by
+        # the 10-second connect timeout when MCP servers are unreachable.
+        if self._mcp_connect_task and not self._mcp_connect_task.done():
+            self._mcp_connect_task.cancel()
+            try:
+                await asyncio.wait_for(self._mcp_connect_task, timeout=1.0)
+            except BaseException:
+                pass
+        self._mcp_connect_task = None
+        # F37: cancel in-flight auto-reload if still pending.  It might be
+        # blocked on _mcp_lock (e.g., /mcp reload's _bg_reload is still
+        # holding it and timing out) — cancelling releases us from that.
+        if self._auto_reload_task and not self._auto_reload_task.done():
+            self._auto_reload_task.cancel()
+            try:
+                await asyncio.wait_for(self._auto_reload_task, timeout=1.0)
+            except BaseException:
+                pass
+        self._auto_reload_task = None
         if self._background_tasks:
-            await asyncio.gather(*self._background_tasks, return_exceptions=True)
+            # F37: cap the drain at 5 s so a stuck reload (e.g., anyio
+            # cancel-scope teardown on Windows) never delays shutdown
+            # indefinitely.  Any stragglers are cancelled outright.
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*self._background_tasks, return_exceptions=True),
+                    timeout=5.0,
+                )
+            except asyncio.TimeoutError:
+                for t in list(self._background_tasks):
+                    if not t.done():
+                        t.cancel()
+                try:
+                    await asyncio.wait_for(
+                        asyncio.gather(*self._background_tasks, return_exceptions=True),
+                        timeout=2.0,
+                    )
+                except BaseException:
+                    pass
+            except BaseException:
+                pass
             self._background_tasks.clear()
         if self._mcp_stack:
             try:
@@ -790,6 +861,21 @@ class AgentLoop:
             )
         else:
             logger.error("MCP auto-reload failed: {}", result.get("error", "unknown"))
+
+    async def _safe_maybe_auto_reload_mcp(self) -> None:
+        """F37: background-safe wrapper around ``_maybe_auto_reload_mcp``.
+
+        Never raises — any exception is logged and swallowed so a stuck MCP
+        reload can't crash the run() loop or leave a noisy unretrieved-
+        exception task.  Scheduled by the run() idle tick so the inbound
+        message queue stays drained even while a reload is in flight.
+        """
+        try:
+            await self._maybe_auto_reload_mcp()
+        except BaseException as exc:
+            logger.debug("MCP auto-reload check failed", exc_info=True)
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
 
     async def check_mcp_config(self) -> bool:
         """Public API: check config file and reload MCP if changed.
