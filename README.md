@@ -72,7 +72,6 @@ nanobot-cli provider login <name>      # OAuth login for a provider
 | `/status` | Show bot status |
 | `/mcp` | List MCP server connections |
 | `/mcp reload` | Reload MCP servers from config (non-blocking) |
-| `/restart` | Restart the bot |
 | `/help` | Show available commands |
 
 Slash commands support auto-completion after typing `/`.
@@ -387,7 +386,6 @@ nanobot-cli onboard --wizard           # 初始化配置
 | `/status` | 查看机器人状态 |
 | `/mcp` | 列出 MCP 服务器连接 |
 | `/mcp reload` | 从配置重载 MCP 服务器（非阻塞） |
-| `/restart` | 重启机器人 |
 | `/help` | 显示可用命令 |
 
 输入 `/` 后支持自动补全。

@@ -61,7 +61,6 @@ _SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/status",      "Show bot status"),
     ("/mcp",         "List MCP server connections"),
     ("/mcp reload",  "Reload MCP servers from config"),
-    ("/restart",     "Restart the bot"),
     ("/help",        "Show available commands"),
 ]
 

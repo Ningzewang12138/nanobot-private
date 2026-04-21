@@ -30,7 +30,7 @@ class CommandRouter:
 
     Three tiers checked in order:
       1. *priority* — exact-match **or prefix-match** commands handled before
-         the dispatch lock (e.g. /stop, /restart, /mcp, /mcp reload).
+         the dispatch lock (e.g. /stop, /mcp, /mcp reload).
       2. *exact* — exact-match commands handled inside the dispatch lock.
       3. *prefix* — longest-prefix-first match (e.g. "/team ").
       4. *interceptors* — fallback predicates (e.g. team-mode active check).

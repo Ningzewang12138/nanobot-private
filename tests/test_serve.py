@@ -1249,7 +1249,8 @@ class TestSlashCompleter:
         assert "/mcp reload" in results
         assert "/help" in results
         assert "/status" in results
-        assert "/restart" in results
+        # /restart was removed — it should no longer appear in completions.
+        assert "/restart" not in results
 
     def test_prefix_filters(self):
         results = self._complete("/mc")

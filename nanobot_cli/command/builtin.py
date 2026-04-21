@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
-import sys
 
 from nanobot_cli import __version__
 from nanobot_cli.bus.events import OutboundMessage
@@ -27,18 +25,6 @@ async def cmd_stop(ctx: CommandContext) -> OutboundMessage:
     total = cancelled + sub_cancelled
     content = f"Stopped {total} task(s)." if total else "No active task to stop."
     return OutboundMessage(channel=msg.channel, chat_id=msg.chat_id, content=content)
-
-
-async def cmd_restart(ctx: CommandContext) -> OutboundMessage:
-    """Restart the process in-place via os.execv."""
-    msg = ctx.msg
-
-    async def _do_restart():
-        await asyncio.sleep(1)
-        os.execv(sys.executable, [sys.executable, "-m", "nanobot_cli"] + sys.argv[1:])
-
-    asyncio.create_task(_do_restart())
-    return OutboundMessage(channel=msg.channel, chat_id=msg.chat_id, content="Restarting...")
 
 
 async def cmd_status(ctx: CommandContext) -> OutboundMessage:
@@ -154,7 +140,6 @@ async def cmd_help(ctx: CommandContext) -> OutboundMessage:
         "🐈 nanobot-cli commands:",
         "/new — Start a new conversation",
         "/stop — Stop the current task",
-        "/restart — Restart the bot",
         "/status — Show bot status",
         "/mcp — Manage MCP server connections",
         "/help — Show available commands",
@@ -170,7 +155,6 @@ async def cmd_help(ctx: CommandContext) -> OutboundMessage:
 def register_builtin_commands(router: CommandRouter) -> None:
     """Register the default set of slash commands."""
     router.priority("/stop", cmd_stop)
-    router.priority("/restart", cmd_restart)
     # /mcp (list) and /mcp reload are both priority — handled before the
     # dispatch lock so they never block the run() loop or go through
     # the full _process_message pipeline.
