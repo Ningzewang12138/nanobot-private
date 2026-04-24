@@ -1,5 +1,5 @@
 <p align="center">
-  <h1 align="center">nanobot-cli</h1>
+  <h1 align="center">wtbot</h1>
   <p align="center">A lightweight personal AI agent framework for the command line.</p>
   <p align="center">
     <a href="#english">English</a> | <a href="#中文">中文</a>
@@ -10,9 +10,9 @@
 
 <a id="english"></a>
 
-## What is nanobot-cli?
+## What is wtbot?
 
-nanobot-cli is a CLI-focused AI agent framework. It is a stripped-down fork of [nanobot](https://github.com/HKUDS/nanobot), removing all messaging platform adapters (Telegram, Discord, Slack, WeChat, etc.) and retaining only the core agent engine. What remains is a clean, extensible AI agent you interact with in your terminal, through a REST API, or via a built-in Web UI.
+wtbot is a CLI-focused AI agent framework. It is a stripped-down fork of [nanobot](https://github.com/HKUDS/nanobot), removing all messaging platform adapters (Telegram, Discord, Slack, WeChat, etc.) and retaining only the core agent engine. What remains is a clean, extensible AI agent you interact with in your terminal, through a REST API, or via a built-in Web UI.
 
 It is designed for developers who want a personal AI assistant that runs locally, supports 25+ LLM providers, can use tools (file I/O, shell, web, MCP), and doesn't require cloud infrastructure.
 
@@ -40,13 +40,13 @@ It is designed for developers who want a personal AI assistant that runs locally
 pip install -e .
 
 # Setup (interactive wizard)
-nanobot-cli onboard --wizard
+wtbot onboard --wizard
 
 # Start interactive agent
-nanobot-cli agent
+wtbot agent
 
 # Or start the API server + Web UI
-nanobot-cli serve
+wtbot serve
 ```
 
 ## Usage
@@ -54,13 +54,13 @@ nanobot-cli serve
 ### CLI Commands
 
 ```bash
-nanobot-cli agent                      # Interactive chat (session selection on startup)
-nanobot-cli agent -m "Hello"           # Single message mode
-nanobot-cli serve                      # Start REST API + Web UI (default port 8000)
-nanobot-cli serve --port 8321          # Custom port
-nanobot-cli status                     # Show config and provider status
-nanobot-cli onboard --wizard           # Initialize config
-nanobot-cli provider login <name>      # OAuth login for a provider
+wtbot agent                      # Interactive chat (session selection on startup)
+wtbot agent -m "Hello"           # Single message mode
+wtbot serve                      # Start REST API + Web UI (default port 8000)
+wtbot serve --port 8321          # Custom port
+wtbot status                     # Show config and provider status
+wtbot onboard --wizard           # Initialize config
+wtbot provider login <name>      # OAuth login for a provider
 ```
 
 ### Slash Commands (in Agent Mode)
@@ -93,7 +93,7 @@ API authentication is optional — set `api.apiKey` in config to enable `X-API-K
 
 ### Web UI
 
-Visit `http://localhost:8000/ui` after `nanobot-cli serve`. Features:
+Visit `http://localhost:8000/ui` after `wtbot serve`. Features:
 - Real-time SSE streaming with Markdown rendering
 - Session sidebar (create, switch, delete)
 - MCP server management panel
@@ -102,9 +102,9 @@ Visit `http://localhost:8000/ui` after `nanobot-cli serve`. Features:
 ### Terminal Client
 
 ```bash
-nanobot-client                              # Connect to default server
-nanobot-client --url http://host:8321       # Custom server
-nanobot-client --session my-session         # Resume session
+wtbot-client                              # Connect to default server
+wtbot-client --url http://host:8321       # Custom server
+wtbot-client --session my-session         # Resume session
 ```
 
 ## Built-in Tools
@@ -133,7 +133,7 @@ nanobot-client --session my-session         # Resume session
 | `tmux` | Remote-control tmux sessions |
 | `skill-creator` | Create new custom skills |
 
-Custom skills: `~/.nanobot-cli/workspace/skills/<name>/SKILL.md`
+Custom skills: `~/.wtbot/workspace/skills/<name>/SKILL.md`
 
 ## Supported LLM Providers
 
@@ -149,7 +149,7 @@ Provider is auto-detected from model name, or set explicitly in config.
 
 ## Configuration
 
-Config file: `~/.nanobot-cli/config.json`
+Config file: `~/.wtbot/config.json`
 
 ```json
 {
@@ -183,12 +183,12 @@ Config file: `~/.nanobot-cli/config.json`
 }
 ```
 
-Environment variables with `NANOBOT_CLI_` prefix override config values (e.g., `NANOBOT_CLI_PROVIDERS__ANTHROPIC__API_KEY`).
+Environment variables with `WTBOT_` prefix override config values (e.g., `WTBOT_PROVIDERS__ANTHROPIC__API_KEY`).
 
 ## Project Structure
 
 ```
-nanobot_cli/                    # ~13,000 lines across 65 Python files
+wtbot/                    # ~13,000 lines across 65 Python files
   agent/                        # Core agent engine
     loop.py                     #   Main agent loop, message dispatch, auto-continuation
     runner.py                   #   LLM call loop with tool execution
@@ -255,7 +255,7 @@ nanobot_cli/                    # ~13,000 lines across 65 Python files
                     |  Web UI   |  (static/index.html)
                     +-----+-----+
                           |
-  nanobot-cli agent       |  nanobot-cli serve
+  wtbot agent       |  wtbot serve
   (interactive CLI)       |  (REST API)
         |                 |
         v                 v
@@ -325,9 +325,9 @@ MIT
 
 <a id="中文"></a>
 
-## nanobot-cli 是什么？
+## wtbot 是什么？
 
-nanobot-cli 是一个专注于命令行的 AI 智能体框架。它是 [nanobot](https://github.com/HKUDS/nanobot) 的精简分支，移除了所有即时通讯平台适配器（Telegram、Discord、Slack、微信等），只保留核心智能体引擎。你可以在终端中直接与它交互，也可以通过 REST API 或内置 Web UI 使用。
+wtbot 是一个专注于命令行的 AI 智能体框架。它是 [nanobot](https://github.com/HKUDS/nanobot) 的精简分支，移除了所有即时通讯平台适配器（Telegram、Discord、Slack、微信等），只保留核心智能体引擎。你可以在终端中直接与它交互，也可以通过 REST API 或内置 Web UI 使用。
 
 它面向开发者设计：本地运行、支持 25+ LLM 服务商、具备工具调用能力（文件操作、Shell、网页搜索、MCP），无需云基础设施。
 
@@ -355,13 +355,13 @@ nanobot-cli 是一个专注于命令行的 AI 智能体框架。它是 [nanobot]
 pip install -e .
 
 # 初始化配置（交互式向导）
-nanobot-cli onboard --wizard
+wtbot onboard --wizard
 
 # 启动交互式智能体
-nanobot-cli agent
+wtbot agent
 
 # 或启动 API 服务器 + Web UI
-nanobot-cli serve
+wtbot serve
 ```
 
 ## 使用方式
@@ -369,12 +369,12 @@ nanobot-cli serve
 ### CLI 命令
 
 ```bash
-nanobot-cli agent                      # 交互式聊天（启动时选择会话）
-nanobot-cli agent -m "你好"            # 单条消息模式
-nanobot-cli serve                      # 启动 REST API + Web UI（默认 8000 端口）
-nanobot-cli serve --port 8321          # 自定义端口
-nanobot-cli status                     # 查看配置和服务商状态
-nanobot-cli onboard --wizard           # 初始化配置
+wtbot agent                      # 交互式聊天（启动时选择会话）
+wtbot agent -m "你好"            # 单条消息模式
+wtbot serve                      # 启动 REST API + Web UI（默认 8000 端口）
+wtbot serve --port 8321          # 自定义端口
+wtbot status                     # 查看配置和服务商状态
+wtbot onboard --wizard           # 初始化配置
 ```
 
 ### 斜杠命令（智能体模式内）
@@ -407,7 +407,7 @@ API 认证可选 —— 在配置中设置 `api.apiKey` 启用 `X-API-Key` 请�
 
 ### Web UI
 
-`nanobot-cli serve` 后访问 `http://localhost:8000/ui`：
+`wtbot serve` 后访问 `http://localhost:8000/ui`：
 - 实时 SSE 流式输出，Markdown 渲染
 - 会话侧边栏（创建、切换、删除）
 - MCP 服务器管理面板
@@ -416,9 +416,9 @@ API 认证可选 —— 在配置中设置 `api.apiKey` 启用 `X-API-Key` 请�
 ### 终端客户端
 
 ```bash
-nanobot-client                              # 连接默认服务器
-nanobot-client --url http://host:8321       # 自定义服务器
-nanobot-client --session my-session         # 恢复会话
+wtbot-client                              # 连接默认服务器
+wtbot-client --url http://host:8321       # 自定义服务器
+wtbot-client --session my-session         # 恢复会话
 ```
 
 ## 内置工具
@@ -447,7 +447,7 @@ nanobot-client --session my-session         # 恢复会话
 | `tmux` | 远程控制 tmux 会话 |
 | `skill-creator` | 创建自定义技能 |
 
-自定义技能路径：`~/.nanobot-cli/workspace/skills/<name>/SKILL.md`
+自定义技能路径：`~/.wtbot/workspace/skills/<name>/SKILL.md`
 
 ## 支持的 LLM 服务商
 
@@ -463,7 +463,7 @@ nanobot-client --session my-session         # 恢复会话
 
 ## 配置
 
-配置文件：`~/.nanobot-cli/config.json`
+配置文件：`~/.wtbot/config.json`
 
 ```json
 {
@@ -497,12 +497,12 @@ nanobot-client --session my-session         # 恢复会话
 }
 ```
 
-环境变量 `NANOBOT_CLI_` 前缀可覆盖配置（如 `NANOBOT_CLI_PROVIDERS__ANTHROPIC__API_KEY`）。
+环境变量 `WTBOT_` 前缀可覆盖配置（如 `WTBOT_PROVIDERS__ANTHROPIC__API_KEY`）。
 
 ## 项目结构
 
 ```
-nanobot_cli/                    # 约 13,000 行代码，65 个 Python 文件
+wtbot/                    # 约 13,000 行代码，65 个 Python 文件
   agent/                        # 核心智能体引擎
     loop.py                     #   主循环、消息分发、自动续行
     runner.py                   #   LLM 调用循环 + 工具执行
@@ -567,7 +567,7 @@ nanobot_cli/                    # 约 13,000 行代码，65 个 Python 文件
                     |  Web UI   |  (static/index.html)
                     +-----+-----+
                           |
-  nanobot-cli agent       |  nanobot-cli serve
+  wtbot agent       |  wtbot serve
   (交互式 CLI)             |  (REST API)
         |                 |
         v                 v

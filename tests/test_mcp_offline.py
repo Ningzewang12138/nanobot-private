@@ -36,10 +36,10 @@ from pathlib import Path
 
 import pytest
 
-from nanobot_cli.agent.loop import AgentLoop
-from nanobot_cli.bus.events import InboundMessage
-from nanobot_cli.bus.queue import MessageBus
-from nanobot_cli.providers.base import LLMProvider, LLMResponse
+from wtbot.agent.loop import AgentLoop
+from wtbot.bus.events import InboundMessage
+from wtbot.bus.queue import MessageBus
+from wtbot.providers.base import LLMProvider, LLMResponse
 
 
 class _StubProvider(LLMProvider):

@@ -1,6 +1,6 @@
-"""Comprehensive tests for the nanobot-cli REST API serve mode.
+"""Comprehensive tests for the wtbot REST API serve mode.
 
-Covers all five endpoints exposed by ``nanobot_cli.api.server.create_app``:
+Covers all five endpoints exposed by ``wtbot.api.server.create_app``:
     GET  /health
     POST /chat
     POST /chat/stream
@@ -20,10 +20,9 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-import nanobot_cli
-from nanobot_cli.bus.events import OutboundMessage
+import wtbot
 from tests.conftest import InMemorySessionManager, _default_outbound
-
+from wtbot.bus.events import OutboundMessage
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -50,11 +49,11 @@ class TestHealth:
         assert r.status_code == 200
         data = r.json()
         assert data["status"] == "ok"
-        assert data["version"] == nanobot_cli.__version__
+        assert data["version"] == wtbot.__version__
 
     async def test_health_version_matches_package(self, client: httpx.AsyncClient):
         r = await client.get("/health")
-        assert r.json()["version"] == nanobot_cli.__version__
+        assert r.json()["version"] == wtbot.__version__
 
 
 # ===================================================================
@@ -640,8 +639,8 @@ class TestSaveConfigProviderStub:
 
     def test_fresh_config_keeps_anthropic_stub(self, tmp_path):
         """Default model is anthropic/* → stub should be anthropic."""
-        from nanobot_cli.config.loader import save_config
-        from nanobot_cli.config.schema import Config
+        from wtbot.config.loader import save_config
+        from wtbot.config.schema import Config
 
         cfg = Config()
         dest = tmp_path / "config.json"
@@ -654,8 +653,8 @@ class TestSaveConfigProviderStub:
 
     def test_fresh_config_deepseek_model_keeps_deepseek_stub(self, tmp_path):
         """Model prefix 'deepseek/' → stub should be deepseek."""
-        from nanobot_cli.config.loader import save_config
-        from nanobot_cli.config.schema import Config
+        from wtbot.config.loader import save_config
+        from wtbot.config.schema import Config
 
         cfg = Config()
         cfg.agents.defaults.model = "deepseek/deepseek-chat"
@@ -669,8 +668,8 @@ class TestSaveConfigProviderStub:
 
     def test_configured_provider_kept_empty_ones_stripped(self, tmp_path):
         """Configured provider survives; empty siblings are still stripped."""
-        from nanobot_cli.config.loader import save_config
-        from nanobot_cli.config.schema import Config
+        from wtbot.config.loader import save_config
+        from wtbot.config.schema import Config
 
         cfg = Config()
         cfg.providers.openrouter.api_key = "sk-or-abc"
@@ -686,8 +685,8 @@ class TestSaveConfigProviderStub:
 
     def test_unknown_model_prefix_falls_back_to_anthropic(self, tmp_path):
         """Unrecognised model prefix → fall back to anthropic stub."""
-        from nanobot_cli.config.loader import save_config
-        from nanobot_cli.config.schema import Config
+        from wtbot.config.loader import save_config
+        from wtbot.config.schema import Config
 
         cfg = Config()
         cfg.agents.defaults.model = "unknown-vendor/some-model"
@@ -707,13 +706,12 @@ class TestAgentRunnerErrorRecovery:
     """AgentRunner should recover from LLM errors instead of terminating."""
 
     def _make_registry(self):
-        from nanobot_cli.agent.tools.registry import ToolRegistry
+        from wtbot.agent.tools.registry import ToolRegistry
         return ToolRegistry()
 
     def _make_spec(self, responses, *, max_llm_errors=3, max_iterations=10):
-        from unittest.mock import AsyncMock
-        from nanobot_cli.agent.runner import AgentRunSpec, AgentRunner
-        from nanobot_cli.providers.base import LLMProvider, LLMResponse
+        from wtbot.agent.runner import AgentRunner, AgentRunSpec
+        from wtbot.providers.base import LLMProvider
 
         class MockProvider(LLMProvider):
             def __init__(self, resps):
@@ -748,7 +746,7 @@ class TestAgentRunnerErrorRecovery:
     @pytest.mark.asyncio
     async def test_single_error_then_success_continues(self):
         """One LLM error followed by a good response → task completes."""
-        from nanobot_cli.providers.base import LLMResponse
+        from wtbot.providers.base import LLMResponse
 
         error_resp = LLMResponse(content="Error: overloaded", finish_reason="error")
         ok_resp = LLMResponse(content="Done!", finish_reason="stop")
@@ -763,7 +761,7 @@ class TestAgentRunnerErrorRecovery:
     @pytest.mark.asyncio
     async def test_errors_up_to_limit_then_terminates(self):
         """max_llm_errors consecutive errors → stop_reason='error'."""
-        from nanobot_cli.providers.base import LLMResponse
+        from wtbot.providers.base import LLMResponse
 
         error_resp = LLMResponse(content="Error: 503", finish_reason="error")
 
@@ -775,7 +773,7 @@ class TestAgentRunnerErrorRecovery:
     @pytest.mark.asyncio
     async def test_error_counter_resets_after_success(self):
         """Error counter resets on a successful call; a later error gets a fresh budget."""
-        from nanobot_cli.providers.base import LLMResponse, ToolCallRequest
+        from wtbot.providers.base import LLMResponse, ToolCallRequest
 
         # error → ok (with tool) → error → ok (final)
         tc = ToolCallRequest(id="1", name="nonexistent_tool", arguments={})
@@ -797,7 +795,7 @@ class TestAgentRunnerErrorRecovery:
     @pytest.mark.asyncio
     async def test_recovery_message_injected_into_messages(self):
         """After an LLM error the messages list must contain a recovery user message."""
-        from nanobot_cli.providers.base import LLMResponse
+        from wtbot.providers.base import LLMResponse
 
         error_resp = LLMResponse(content="Error: rate limit", finish_reason="error")
         ok_resp = LLMResponse(content="Recovered!", finish_reason="stop")
@@ -814,7 +812,7 @@ class TestAgentRunnerErrorRecovery:
 
     def test_transient_error_markers_include_network_errors(self):
         """Extended _TRANSIENT_ERROR_MARKERS should cover common network errors."""
-        from nanobot_cli.providers.base import LLMProvider
+        from wtbot.providers.base import LLMProvider
 
         # Use realistic error strings that match tightened markers
         realistic_errors = (
@@ -863,8 +861,9 @@ class TestWebSocket:
     def test_ws_rejects_wrong_api_key(self, mock_agent_loop, mock_session_manager):
         """Connection is closed with code 4001 when an incorrect API key is given."""
         from starlette.testclient import TestClient
-        from nanobot_cli.api.server import create_app
-        from nanobot_cli.config.schema import ApiConfig
+
+        from wtbot.api.server import create_app
+        from wtbot.config.schema import ApiConfig
 
         auth_app = create_app(
             mock_agent_loop,
@@ -879,8 +878,9 @@ class TestWebSocket:
     def test_ws_accepts_correct_api_key(self, mock_agent_loop, mock_session_manager):
         """Connection succeeds when the correct API key is provided."""
         from starlette.testclient import TestClient
-        from nanobot_cli.api.server import create_app
-        from nanobot_cli.config.schema import ApiConfig
+
+        from wtbot.api.server import create_app
+        from wtbot.config.schema import ApiConfig
 
         auth_app = create_app(
             mock_agent_loop,
@@ -902,8 +902,8 @@ class TestWebSocket:
     def test_ws_bridge_delivers_subagent_result(self, mock_agent_loop, mock_session_manager):
         """Outbound bus messages are broadcast as subagent_result events over WebSocket."""
         from starlette.testclient import TestClient
-        from nanobot_cli.api.server import create_app
-        from nanobot_cli.bus.events import OutboundMessage
+
+        from wtbot.api.server import create_app
 
         bus = mock_agent_loop.bus
         bridge_app = create_app(mock_agent_loop, mock_session_manager, bus=bus)
@@ -934,9 +934,9 @@ class TestAgentRunnerLengthRecovery:
 
     def _make_spec(self, responses, *, max_length_recoveries=3, max_iterations=20,
                    context_window_tokens=0):
-        from nanobot_cli.agent.runner import AgentRunSpec, AgentRunner
-        from nanobot_cli.agent.tools.registry import ToolRegistry
-        from nanobot_cli.providers.base import LLMProvider
+        from wtbot.agent.runner import AgentRunner, AgentRunSpec
+        from wtbot.agent.tools.registry import ToolRegistry
+        from wtbot.providers.base import LLMProvider
 
         class MockProvider(LLMProvider):
             def __init__(self, resps):
@@ -972,7 +972,7 @@ class TestAgentRunnerLengthRecovery:
     @pytest.mark.asyncio
     async def test_length_truncation_continues_to_completion(self):
         """One 'length' truncation followed by a normal stop → task completes."""
-        from nanobot_cli.providers.base import LLMResponse
+        from wtbot.providers.base import LLMResponse
 
         truncated = LLMResponse(content="Here is part one...", finish_reason="length")
         final = LLMResponse(content="...and here is the end.", finish_reason="stop")
@@ -990,7 +990,7 @@ class TestAgentRunnerLengthRecovery:
     @pytest.mark.asyncio
     async def test_length_truncation_repeated_to_limit(self):
         """max_length_recoveries+1 'length' responses → stop_reason='length'."""
-        from nanobot_cli.providers.base import LLMResponse
+        from wtbot.providers.base import LLMResponse
 
         truncated = LLMResponse(content="partial...", finish_reason="length")
 
@@ -1002,7 +1002,7 @@ class TestAgentRunnerLengthRecovery:
     @pytest.mark.asyncio
     async def test_length_counter_resets_on_normal_stop(self):
         """A normal stop resets the length counter; subsequent truncation gets a fresh budget."""
-        from nanobot_cli.providers.base import LLMResponse, ToolCallRequest
+        from wtbot.providers.base import LLMResponse, ToolCallRequest
 
         tc = ToolCallRequest(id="t1", name="nonexistent_tool", arguments={})
         # Tool call round (resets counters), then truncation, then final stop.
@@ -1019,8 +1019,8 @@ class TestAgentRunnerLengthRecovery:
     @pytest.mark.asyncio
     async def test_maybe_compact_messages_truncates_old_tool_results(self):
         """_maybe_compact_messages replaces old tool results with placeholders."""
-        from nanobot_cli.agent.runner import AgentRunner
-        from nanobot_cli.providers.base import LLMProvider
+        from wtbot.agent.runner import AgentRunner
+        from wtbot.providers.base import LLMProvider
 
         class _P(LLMProvider):
             async def chat(self, **kw): ...
@@ -1069,8 +1069,8 @@ class TestAgentRunnerLengthRecovery:
     @pytest.mark.asyncio
     async def test_maybe_compact_messages_skips_when_below_threshold(self):
         """No compaction when token count is below the threshold."""
-        from nanobot_cli.agent.runner import AgentRunner
-        from nanobot_cli.providers.base import LLMProvider
+        from wtbot.agent.runner import AgentRunner
+        from wtbot.providers.base import LLMProvider
 
         class _P(LLMProvider):
             async def chat(self, **kw): ...
@@ -1096,19 +1096,19 @@ class TestMcpPriorityDispatch:
     """/mcp and /mcp reload should both be priority commands."""
 
     def test_mcp_list_is_priority(self):
-        from nanobot_cli.command import CommandRouter, register_builtin_commands
+        from wtbot.command import CommandRouter, register_builtin_commands
         router = CommandRouter()
         register_builtin_commands(router)
         assert router.is_priority("/mcp"), "/mcp should be a priority command"
 
     def test_mcp_reload_is_priority(self):
-        from nanobot_cli.command import CommandRouter, register_builtin_commands
+        from wtbot.command import CommandRouter, register_builtin_commands
         router = CommandRouter()
         register_builtin_commands(router)
         assert router.is_priority("/mcp reload"), "/mcp reload should be a priority command"
 
     def test_mcp_unknown_subcommand_is_priority(self):
-        from nanobot_cli.command import CommandRouter, register_builtin_commands
+        from wtbot.command import CommandRouter, register_builtin_commands
         router = CommandRouter()
         register_builtin_commands(router)
         assert router.is_priority("/mcp status"), "Any /mcp subcommand should be priority"
@@ -1116,9 +1116,10 @@ class TestMcpPriorityDispatch:
     @pytest.mark.asyncio
     async def test_mcp_reload_dispatches_via_priority(self):
         """dispatch_priority should handle /mcp reload and return immediately."""
-        from nanobot_cli.command import CommandRouter, CommandContext, register_builtin_commands
-        from nanobot_cli.bus.events import InboundMessage
         from unittest.mock import AsyncMock, MagicMock
+
+        from wtbot.bus.events import InboundMessage
+        from wtbot.command import CommandContext, CommandRouter, register_builtin_commands
 
         router = CommandRouter()
         register_builtin_commands(router)
@@ -1146,14 +1147,14 @@ class TestSessionPrompt:
 
     def test_no_prompt_for_no_sessions(self):
         """When no session exists, returns default key without prompt."""
-        from nanobot_cli.cli.commands import _prompt_session_choice
+        from wtbot.cli.commands import _prompt_session_choice
         sm = InMemorySessionManager()
         key = _prompt_session_choice(sm, "cli:direct")
         assert key == "cli:direct"
 
     def test_no_prompt_when_all_sessions_empty(self):
         """When all sessions have 0 messages, returns default key."""
-        from nanobot_cli.cli.commands import _prompt_session_choice
+        from wtbot.cli.commands import _prompt_session_choice
         sm = InMemorySessionManager()
         sm.get_or_create("cli:direct")  # empty
         sm.get_or_create("cli:other")   # empty
@@ -1162,7 +1163,7 @@ class TestSessionPrompt:
 
     def test_resume_most_recent_on_default(self, monkeypatch):
         """When user hits Enter (default=1), most recent session is resumed."""
-        from nanobot_cli.cli.commands import _prompt_session_choice
+        from wtbot.cli.commands import _prompt_session_choice
         sm = InMemorySessionManager()
         s = sm.get_or_create("cli:direct")
         s.add_message("user", "Hello")
@@ -1175,7 +1176,7 @@ class TestSessionPrompt:
 
     def test_new_session_choice(self, monkeypatch):
         """Choosing the 'new session' option clears the default session."""
-        from nanobot_cli.cli.commands import _prompt_session_choice
+        from wtbot.cli.commands import _prompt_session_choice
         sm = InMemorySessionManager()
         s = sm.get_or_create("cli:direct")
         s.add_message("user", "Old message")
@@ -1189,8 +1190,7 @@ class TestSessionPrompt:
 
     def test_select_from_multiple_sessions(self, monkeypatch):
         """User can pick a specific session from a multi-session list."""
-        import time
-        from nanobot_cli.cli.commands import _prompt_session_choice
+        from wtbot.cli.commands import _prompt_session_choice
         sm = InMemorySessionManager()
 
         s1 = sm.get_or_create("cli:project-a")
@@ -1212,7 +1212,7 @@ class TestSessionPrompt:
 
     def test_new_session_from_multiple(self, monkeypatch):
         """'New session' is always the last numbered option."""
-        from nanobot_cli.cli.commands import _prompt_session_choice
+        from wtbot.cli.commands import _prompt_session_choice
         sm = InMemorySessionManager()
 
         s1 = sm.get_or_create("cli:sess1")
@@ -1236,7 +1236,8 @@ class TestSlashCompleter:
 
     def _complete(self, text: str) -> list[str]:
         from prompt_toolkit.document import Document
-        from nanobot_cli.cli.commands import _SlashCompleter
+
+        from wtbot.cli.commands import _SlashCompleter
         completer = _SlashCompleter()
         doc = Document(text, cursor_position=len(text))
         return [c.text for c in completer.get_completions(doc, None)]
@@ -1272,7 +1273,8 @@ class TestSlashCompleter:
 
     def test_completions_have_descriptions(self):
         from prompt_toolkit.document import Document
-        from nanobot_cli.cli.commands import _SlashCompleter
+
+        from wtbot.cli.commands import _SlashCompleter
         completer = _SlashCompleter()
         doc = Document("/new", cursor_position=4)
         completions = list(completer.get_completions(doc, None))

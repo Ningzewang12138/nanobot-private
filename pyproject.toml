@@ -1,12 +1,12 @@
 [project]
-name = "nanobot-cli"
+name = "wtbot"
 version = "0.1.0"
 description = "A lightweight personal AI agent framework (CLI-only)"
 readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.11"
 license = {text = "MIT"}
 authors = [
-    {name = "nanobot-cli contributors"}
+    {name = "wtbot contributors"}
 ]
 keywords = ["ai", "agent", "cli", "llm"]
 classifiers = [
@@ -52,8 +52,8 @@ dev = [
 ]
 
 [project.scripts]
-nanobot-cli = "nanobot_cli.cli.commands:app"
-nanobot-client = "nanobot_cli.client:main"
+wtbot = "wtbot.cli.commands:app"
+wtbot-client = "wtbot.client:main"
 
 [build-system]
 requires = ["hatchling"]
@@ -64,22 +64,22 @@ allow-direct-references = true
 
 [tool.hatch.build]
 include = [
-    "nanobot_cli/**/*.py",
-    "nanobot_cli/templates/**/*.md",
-    "nanobot_cli/skills/**/*.md",
-    "nanobot_cli/skills/**/*.sh",
-    "nanobot_cli/static/**/*",
+    "wtbot/**/*.py",
+    "wtbot/templates/**/*.md",
+    "wtbot/skills/**/*.md",
+    "wtbot/skills/**/*.sh",
+    "wtbot/static/**/*",
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["nanobot_cli"]
+packages = ["wtbot"]
 
 [tool.hatch.build.targets.wheel.sources]
-"nanobot_cli" = "nanobot_cli"
+"wtbot" = "wtbot"
 
 [tool.hatch.build.targets.sdist]
 include = [
-    "nanobot_cli/",
+    "wtbot/",
     "README.md",
     "LICENSE",
 ]
@@ -97,7 +97,7 @@ asyncio_mode = "auto"
 testpaths = ["tests"]
 
 [tool.coverage.run]
-source = ["nanobot_cli"]
+source = ["wtbot"]
 omit = ["tests/*", "**/tests/*"]
 
 [tool.coverage.report]

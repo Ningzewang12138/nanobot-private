@@ -19,7 +19,7 @@ htmlcov/
 .mypy_cache/
 .ruff_cache/
 pyvenv.cfg
-nanobot_cli/Lib/
-nanobot_cli/Scripts/
-nanobot_cli/Include/
-nanobot_cli/pyvenv.cfg
+wtbot/Lib/
+wtbot/Scripts/
+wtbot/Include/
+wtbot/pyvenv.cfg

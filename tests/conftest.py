@@ -1,18 +1,16 @@
-"""Shared fixtures for nanobot-cli serve mode tests."""
+"""Shared fixtures for wtbot serve mode tests."""
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
-from nanobot_cli.api.server import create_app
-from nanobot_cli.bus.events import OutboundMessage
-from nanobot_cli.session.manager import Session
-
+from wtbot.api.server import create_app
+from wtbot.bus.events import OutboundMessage
+from wtbot.session.manager import Session
 
 # ---------------------------------------------------------------------------
 # In-memory SessionManager (replaces real disk-backed manager)
@@ -77,7 +75,7 @@ def _default_outbound(**overrides: Any) -> OutboundMessage:
 
 @pytest.fixture()
 def mock_agent_loop() -> AsyncMock:
-    from nanobot_cli.bus.queue import MessageBus
+    from wtbot.bus.queue import MessageBus
     loop = AsyncMock()
     loop.process_direct = AsyncMock(return_value=_default_outbound())
     # Use a real MessageBus so the WS bridge task can properly await messages
