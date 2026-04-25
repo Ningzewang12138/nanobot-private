@@ -10,17 +10,60 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
+import httpx
 import json_repair
 from openai import AsyncOpenAI
 
 from wtbot.providers.base import LLMProvider, LLMResponse, ToolCallRequest
 
+
+# Whether the optional ``h2`` package is available — gates HTTP/2 support.
+# HTTP/2 multiplexing eliminates TCP+TLS round-trips for follow-up requests
+# (every agent iteration is a new request to the same host), so when
+# available we get 20-100ms TTFT savings on most cloud LLM endpoints.
+try:
+    import h2  # noqa: F401
+    _HTTP2_AVAILABLE = True
+except ImportError:
+    _HTTP2_AVAILABLE = False
+
+
+def _build_http_client(timeout_s: float = 120.0) -> httpx.AsyncClient:
+    """Build a tuned httpx.AsyncClient for OpenAI-compat providers.
+
+    - HTTP/2 when the ``h2`` package is installed (multiplexed request reuse).
+    - Generous keepalive pool so long agent loops reuse the same connection.
+    - Separate connect/read timeouts: cloud LLM endpoints can take >60 s for
+      reasoning models, but a 5 s connect timeout fails fast on offline DNS.
+    """
+    return httpx.AsyncClient(
+        http2=_HTTP2_AVAILABLE,
+        limits=httpx.Limits(
+            max_keepalive_connections=20,
+            max_connections=100,
+            keepalive_expiry=300.0,  # 5 min — survives long inter-turn pauses
+        ),
+        timeout=httpx.Timeout(
+            timeout=timeout_s,
+            connect=10.0,
+            read=timeout_s,
+            write=30.0,
+            pool=10.0,
+        ),
+    )
+
 if TYPE_CHECKING:
     from wtbot.providers.registry import ProviderSpec
 
+# Note: `reasoning_content` is intentionally excluded.  DeepSeek-R1 / Kimi-K2
+# produce reasoning that should be displayed to the user but NOT fed back to
+# the model on subsequent turns — sending it grows the prompt by 1-4k tokens
+# per round with no quality benefit and slows every API call.  We still
+# capture reasoning_content in LLMResponse for display; we just don't
+# round-trip it back into the next request.
 _ALLOWED_MSG_KEYS = frozenset({
     "role", "content", "tool_calls", "tool_call_id", "name",
-    "reasoning_content", "extra_content",
+    "extra_content",
 })
 _ALNUM = string.ascii_letters + string.digits
 
@@ -153,6 +196,7 @@ class OpenAICompatProvider(LLMProvider):
             api_key=api_key or "no-key",
             base_url=effective_base,
             default_headers=default_headers,
+            http_client=_build_http_client(),
         )
 
     def _setup_env(self, api_key: str, api_base: str | None) -> None:
@@ -480,13 +524,13 @@ class OpenAICompatProvider(LLMProvider):
                 content_parts.append(chunk)
                 continue
 
-            chunk_map = cls._maybe_mapping(chunk)
-            if chunk_map is not None:
-                choices = chunk_map.get("choices") or []
+            # Fast path: dict chunk (already a mapping, no serialization cost).
+            if isinstance(chunk, dict):
+                choices = chunk.get("choices") or []
                 if not choices:
-                    usage = cls._extract_usage(chunk_map) or usage
+                    usage = cls._extract_usage(chunk) or usage
                     text = cls._extract_text_content(
-                        chunk_map.get("content") or chunk_map.get("output_text")
+                        chunk.get("content") or chunk.get("output_text")
                     )
                     if text:
                         content_parts.append(text)
@@ -500,20 +544,53 @@ class OpenAICompatProvider(LLMProvider):
                     content_parts.append(text)
                 for idx, tc in enumerate(delta.get("tool_calls") or []):
                     _accum_tc(tc, idx)
-                usage = cls._extract_usage(chunk_map) or usage
-                continue
-
-            if not chunk.choices:
                 usage = cls._extract_usage(chunk) or usage
                 continue
-            choice = chunk.choices[0]
-            if choice.finish_reason:
-                finish_reason = choice.finish_reason
-            delta = choice.delta
-            if delta and delta.content:
-                content_parts.append(delta.content)
-            for tc in (delta.tool_calls or []) if delta else []:
-                _accum_tc(tc, getattr(tc, "index", 0))
+
+            # Fast path: SDK pydantic object — use attribute access directly.
+            # Avoids the per-chunk model_dump() cost that _maybe_mapping incurs,
+            # which is significant on streamed responses with hundreds of chunks.
+            if hasattr(chunk, "choices"):
+                if not chunk.choices:
+                    usage = cls._extract_usage(chunk) or usage
+                    continue
+                choice = chunk.choices[0]
+                if choice.finish_reason:
+                    finish_reason = choice.finish_reason
+                delta = choice.delta
+                if delta and delta.content:
+                    content_parts.append(delta.content)
+                for tc in (delta.tool_calls or []) if delta else []:
+                    _accum_tc(tc, getattr(tc, "index", 0))
+                # Usage is usually only on the final empty-choices chunk,
+                # but pull it here too in case a provider attaches it inline.
+                if getattr(chunk, "usage", None):
+                    usage = cls._extract_usage(chunk) or usage
+                continue
+
+            # Slow fallback: unusual object types — coerce via model_dump if possible.
+            chunk_map = cls._maybe_mapping(chunk)
+            if chunk_map is None:
+                continue
+            choices = chunk_map.get("choices") or []
+            if not choices:
+                usage = cls._extract_usage(chunk_map) or usage
+                text = cls._extract_text_content(
+                    chunk_map.get("content") or chunk_map.get("output_text")
+                )
+                if text:
+                    content_parts.append(text)
+                continue
+            choice = cls._maybe_mapping(choices[0]) or {}
+            if choice.get("finish_reason"):
+                finish_reason = str(choice["finish_reason"])
+            delta = cls._maybe_mapping(choice.get("delta")) or {}
+            text = cls._extract_text_content(delta.get("content"))
+            if text:
+                content_parts.append(text)
+            for idx, tc in enumerate(delta.get("tool_calls") or []):
+                _accum_tc(tc, idx)
+            usage = cls._extract_usage(chunk_map) or usage
 
         return LLMResponse(
             content="".join(content_parts) or None,

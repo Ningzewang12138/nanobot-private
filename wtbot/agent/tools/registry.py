@@ -14,22 +14,33 @@ class ToolRegistry:
 
     def __init__(self):
         self._tools: dict[str, Tool] = {}
+        # Cache the assembled definitions so every LLM iteration returns the
+        # exact same list object (and bytes).  Two reasons:
+        #   1. Avoid rebuilding schemas on every iteration (cheap, but adds up).
+        #   2. Prompt-cache providers (Anthropic, OpenRouter) require the
+        #      tools array to be byte-identical between calls to stay cached;
+        #      a freshly-built list could re-order dict keys and miss.
+        self._definitions_cache: list[dict[str, Any]] | None = None
 
     def register(self, tool: Tool) -> None:
         """Register a tool."""
         self._tools[tool.name] = tool
+        self._definitions_cache = None
 
     def unregister(self, name: str) -> None:
         """Unregister a tool by name."""
-        self._tools.pop(name, None)
+        if self._tools.pop(name, None) is not None:
+            self._definitions_cache = None
 
     def get(self, name: str) -> Tool | None:
         """Get a tool by name."""
         return self._tools.get(name)
 
     def get_definitions(self) -> list[dict[str, Any]]:
-        """Get all tool definitions in OpenAI format."""
-        return [tool.to_schema() for tool in self._tools.values()]
+        """Get all tool definitions in OpenAI format (cached after first call)."""
+        if self._definitions_cache is None:
+            self._definitions_cache = [tool.to_schema() for tool in self._tools.values()]
+        return self._definitions_cache
 
     async def execute(self, name: str, params: dict[str, Any]) -> Any:
         """Execute a tool by name with given parameters."""

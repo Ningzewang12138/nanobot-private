@@ -63,9 +63,16 @@ class GenerationSettings:
     without having to pass temperature / max_tokens / reasoning_effort
     through every layer.  Individual call sites can still override by
     passing explicit keyword arguments to chat() / chat_with_retry().
+
+    Default temperature is 0.3 (down from 0.7) because the agent loop is
+    dominated by tool-calling decisions where determinism reduces wasted
+    iterations: the model picks the right tool the first time more often,
+    so the loop converges in fewer rounds.  Users who prefer chattier or
+    more creative output can override with WTBOT_GENERATION__TEMPERATURE
+    or per-call kwargs.
     """
 
-    temperature: float = 0.7
+    temperature: float = 0.3
     max_tokens: int = 4096
     reasoning_effort: str | None = None
 
@@ -386,3 +393,27 @@ class LLMProvider(ABC):
     def get_default_model(self) -> str:
         """Get the default model for this provider."""
         pass
+
+    async def prewarm(self) -> None:
+        """Open the underlying HTTP connection so the first user request
+        doesn't pay TLS handshake + DNS resolution cost.
+
+        Best-effort: any failure (auth, network, timeout) is swallowed
+        because the agent loop must still start even if the provider is
+        temporarily unreachable.  The default implementation issues a
+        ``max_tokens=1`` completion; subclasses can override with cheaper
+        alternatives.
+        """
+        try:
+            await asyncio.wait_for(
+                self.chat(
+                    messages=[{"role": "user", "content": "hi"}],
+                    max_tokens=1,
+                    temperature=0.0,
+                ),
+                timeout=8.0,
+            )
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            raise
+        except Exception as exc:
+            logger.debug("Provider prewarm failed (non-fatal): {}", exc)

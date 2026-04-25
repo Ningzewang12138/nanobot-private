@@ -11,7 +11,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Security, WebSocket, WebSocketDisconnect
+import time
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Response, Security, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.security import APIKeyHeader
@@ -216,7 +218,15 @@ def create_app(agent_loop, session_manager, api_config=None, bus=None) -> FastAP
         allow_origins=cfg.allowed_origins,
         allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "X-API-Key", "Authorization"],
+        # Expose the response-time header so browser JS can read it from CORS responses.
+        expose_headers=["X-Response-Time-MS"],
     )
+
+    # Note: a per-request response-time middleware would be the natural fit,
+    # but FastAPI's `@app.middleware("http")` decorator wraps the response in
+    # BaseHTTPMiddleware which has known crash issues on Windows + asyncio
+    # under streaming responses.  Instead, individual route handlers stamp
+    # the X-Response-Time-MS header themselves and log via _log_request().
 
     # ------------------------------------------------------------------
     # Auth — X-API-Key header, skipped when api_key is empty.
@@ -259,18 +269,23 @@ def create_app(agent_loop, session_manager, api_config=None, bus=None) -> FastAP
     def _session_key(session_id: str, channel: str) -> str:
         return f"{channel}:{session_id}"
 
+    def _log_elapsed(method: str, path: str, status: int, elapsed_ms: int) -> None:
+        """Emit a one-line latency log for operator observability."""
+        logger.info("{} {} -> {} elapsed={}ms", method, path, status, elapsed_ms)
+
     # ------------------------------------------------------------------
     # POST /chat  (synchronous)
     # ------------------------------------------------------------------
 
     @app.post("/chat", response_model=ChatResponse, dependencies=[Depends(_require_auth)])
-    async def chat(req: ChatRequest):
+    async def chat(req: ChatRequest, response: Response):
         sid = _resolve_session_id(req)
         key = _session_key(sid, req.channel)
+        request_start = time.perf_counter()
 
         try:
             async with _get_lock(key):
-                response = await agent_loop.process_direct(
+                agent_response = await agent_loop.process_direct(
                     content=req.message,
                     session_key=key,
                     channel=req.channel,
@@ -280,12 +295,19 @@ def create_app(agent_loop, session_manager, api_config=None, bus=None) -> FastAP
                 )
         except BaseException as exc:
             logger.exception("Sync /chat failed")
+            elapsed_ms = int((time.perf_counter() - request_start) * 1000)
+            _log_elapsed("POST", "/chat", 500, elapsed_ms)
             raise HTTPException(status_code=500, detail="Internal server error") from exc
 
-        content = response.content if response else ""
-        meta = response.metadata if response else {}
+        content = agent_response.content if agent_response else ""
+        meta = agent_response.metadata if agent_response else {}
         usage = meta.get("usage", {})
-        elapsed_ms = meta.get("_elapsed_ms", 0)
+        # Prefer the agent's measured elapsed (excludes FastAPI overhead) but
+        # fall back to the wall-clock request time if the agent didn't set it.
+        elapsed_ms = meta.get("_elapsed_ms") or int((time.perf_counter() - request_start) * 1000)
+
+        response.headers["X-Response-Time-MS"] = str(elapsed_ms)
+        _log_elapsed("POST", "/chat", 200, elapsed_ms)
 
         return ChatResponse(response=content, session_id=sid, usage=usage, elapsed_ms=elapsed_ms)
 
@@ -297,6 +319,7 @@ def create_app(agent_loop, session_manager, api_config=None, bus=None) -> FastAP
     async def chat_stream(req: ChatRequest):
         sid = _resolve_session_id(req)
         key = _session_key(sid, req.channel)
+        request_start = time.perf_counter()
 
         async def event_generator():
             queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
@@ -329,7 +352,11 @@ def create_app(agent_loop, session_manager, api_config=None, bus=None) -> FastAP
                     content = response.content if response else ""
                     meta = response.metadata if response else {}
                     usage = meta.get("usage", {})
-                    elapsed_ms = meta.get("_elapsed_ms", 0)
+                    # Wall-clock elapsed since the SSE request landed —
+                    # includes streaming wait time, so it's the true
+                    # user-perceived latency.
+                    elapsed_ms = int((time.perf_counter() - request_start) * 1000)
+                    _log_elapsed("POST", "/chat/stream", 200, elapsed_ms)
                     await queue.put({
                         "type": "done",
                         "response": content,

@@ -58,7 +58,7 @@ async def cmd_new(ctx: CommandContext) -> OutboundMessage:
     session = ctx.session or loop.sessions.get_or_create(ctx.key)
     snapshot = session.messages[session.last_consolidated:]
     session.clear()
-    loop.sessions.save(session)
+    await loop.sessions.async_save(session)
     loop.sessions.invalidate(session.key)
     if snapshot:
         loop.schedule_background(loop.memory_consolidator.archive_messages(snapshot))

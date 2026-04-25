@@ -35,6 +35,15 @@ class Session:
     metadata: dict[str, Any] = field(default_factory=dict)
     last_consolidated: int = 0  # Number of messages already consolidated to files
 
+    # Cached output of get_history(max_messages=0).  Invalidated when the
+    # message list grows or the consolidation cursor moves.  Avoids the
+    # O(n) slice + _find_legal_start scan on every turn (significant for
+    # long sessions where get_history runs at least twice per request:
+    # once for the memory consolidation token estimate, once for the
+    # context build).  Cache key: (len(messages), last_consolidated).
+    _history_cache: list[dict[str, Any]] | None = field(default=None, repr=False, compare=False)
+    _history_cache_key: tuple = field(default=(0, 0), repr=False, compare=False)
+
     def add_message(self, role: str, content: str, **kwargs: Any) -> None:
         """Add a message to the session."""
         msg = {
@@ -45,6 +54,7 @@ class Session:
         }
         self.messages.append(msg)
         self.updated_at = datetime.now()
+        self._history_cache = None
 
     @staticmethod
     def _find_legal_start(messages: list[dict[str, Any]]) -> int:
@@ -72,9 +82,20 @@ class Session:
         return start
 
     def get_history(self, max_messages: int = 500) -> list[dict[str, Any]]:
-        """Return unconsolidated messages for LLM input, aligned to a legal tool-call boundary."""
+        """Return unconsolidated messages for LLM input, aligned to a legal tool-call boundary.
+
+        Result for ``max_messages=0`` (full history) is cached on the
+        Session and reused until messages are appended or the consolidation
+        cursor moves.  Other slice sizes are not cached because the call
+        sites we care about all use 0.
+        """
+        if max_messages == 0:
+            cache_key = (len(self.messages), self.last_consolidated)
+            if self._history_cache is not None and self._history_cache_key == cache_key:
+                return self._history_cache
+
         unconsolidated = self.messages[self.last_consolidated:]
-        sliced = unconsolidated[-max_messages:]
+        sliced = unconsolidated if max_messages == 0 else unconsolidated[-max_messages:]
 
         # Drop leading non-user messages to avoid starting mid-turn when possible.
         for i, message in enumerate(sliced):
@@ -95,6 +116,10 @@ class Session:
                 if key in message:
                     entry[key] = message[key]
             out.append(entry)
+
+        if max_messages == 0:
+            self._history_cache = out
+            self._history_cache_key = (len(self.messages), self.last_consolidated)
         return out
 
     def clear(self) -> None:
@@ -102,6 +127,8 @@ class Session:
         self.messages = []
         self.last_consolidated = 0
         self.updated_at = datetime.now()
+        self._history_cache = None
+        self._history_cache_key = (0, 0)
 
 @runtime_checkable
 class SessionManagerProtocol(Protocol):

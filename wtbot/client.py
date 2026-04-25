@@ -153,6 +153,18 @@ class ClientStreamRenderer:
 
         elif etype == "done":
             self._stop()
+            usage = event.get("usage") or {}
+            elapsed_ms = event.get("elapsed_ms") or 0
+            parts: list[str] = []
+            if usage:
+                inp = usage.get("input_tokens", usage.get("prompt_tokens", 0))
+                out = usage.get("output_tokens", usage.get("completion_tokens", 0))
+                if inp or out:
+                    parts.append(f"tokens: {inp} in / {out} out")
+            if elapsed_ms:
+                parts.append(f"⏱ {_format_elapsed(elapsed_ms)}")
+            if parts:
+                console.print(f"[dim]{' · '.join(parts)}[/dim]")
             return event.get("response", "")
 
         elif etype == "error":
@@ -476,11 +488,29 @@ def _send_sync(api: WtbotApiClient, message: str, state: dict):
     console.print()
 
     usage = data.get("usage", {})
+    elapsed_ms = data.get("elapsed_ms", 0)
+    parts: list[str] = []
     if usage:
         inp = usage.get("input_tokens", usage.get("prompt_tokens", 0))
         out = usage.get("output_tokens", usage.get("completion_tokens", 0))
         if inp or out:
-            console.print(f"[dim]tokens: {inp} in / {out} out[/dim]")
+            parts.append(f"tokens: {inp} in / {out} out")
+    if elapsed_ms:
+        parts.append(f"⏱ {_format_elapsed(elapsed_ms)}")
+    if parts:
+        console.print(f"[dim]{' · '.join(parts)}[/dim]")
+
+
+def _format_elapsed(ms: int) -> str:
+    """Human-readable elapsed time."""
+    if ms < 1000:
+        return f"{ms}ms"
+    s = ms / 1000.0
+    if s < 60:
+        return f"{s:.2f}s" if s < 10 else f"{s:.1f}s"
+    m = int(s // 60)
+    rem = round(s - m * 60)
+    return f"{m}m{rem:02d}s"
 
 
 # ---------------------------------------------------------------------------

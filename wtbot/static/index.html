@@ -240,6 +240,15 @@ function escapeHtml(text) {
   return d.innerHTML;
 }
 
+function formatElapsed(ms) {
+  if (ms < 1000) return `${ms}ms`;
+  const s = ms / 1000;
+  if (s < 60) return `${s.toFixed(s < 10 ? 2 : 1)}s`;
+  const m = Math.floor(s / 60);
+  const rem = Math.round(s - m * 60);
+  return `${m}m${rem.toString().padStart(2, '0')}s`;
+}
+
 // Configure marked
 marked.setOptions({
   highlight: function(code, lang) {
@@ -769,14 +778,18 @@ async function sendMessage() {
             // No streamed content and no final response — show empty reply.
             bubble = addMessage('assistant', '*(empty response)*');
           }
-          // Show usage
+          // Show usage + elapsed time
           const u = event.usage || {};
           const inp = u.input_tokens || u.prompt_tokens || 0;
           const out = u.output_tokens || u.completion_tokens || 0;
-          if ((inp || out) && bubble && bubble.parentElement) {
+          const elapsedMs = event.elapsed_ms || 0;
+          const parts = [];
+          if (inp || out) parts.push(`tokens: ${inp} in / ${out} out`);
+          if (elapsedMs) parts.push(`⏱ ${formatElapsed(elapsedMs)}`);
+          if (parts.length && bubble && bubble.parentElement) {
             const info = document.createElement('div');
             info.className = 'usage-info';
-            info.textContent = `tokens: ${inp} in / ${out} out`;
+            info.textContent = parts.join(' · ');
             bubble.parentElement.appendChild(info);
           }
         } else if (event.type === 'error') {

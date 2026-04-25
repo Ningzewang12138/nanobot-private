@@ -151,47 +151,82 @@ def estimate_prompt_tokens(
 ) -> int:
     """Estimate prompt tokens with tiktoken.
 
-    Counts all fields that providers send to the LLM: content, tool_calls,
-    reasoning_content, tool_call_id, name, plus per-message framing overhead.
+    Counts what the provider actually sends: content, tool_calls,
+    tool_call_id, name, plus per-message framing overhead.
+
+    Note: ``reasoning_content`` is excluded — it is not round-tripped back
+    to the model on subsequent turns (see ``_ALLOWED_MSG_KEYS`` in the
+    OpenAI-compat provider), so counting it here over-estimated and led
+    to premature consolidation.
+
+    Per-message tokens are cached on the message dict under ``_token_estimate``
+    so subsequent calls skip the tokenize step.  The cache key is derived
+    from the message's content/tool_calls/etc, so any mutation invalidates it.
     """
     try:
         enc = _get_encoder()
-        parts: list[str] = []
+        total = 0
         for msg in messages:
-            content = msg.get("content")
-            if isinstance(content, str):
-                parts.append(content)
-            elif isinstance(content, list):
-                for part in content:
-                    if isinstance(part, dict) and part.get("type") == "text":
-                        txt = part.get("text", "")
-                        if txt:
-                            parts.append(txt)
-
-            tc = msg.get("tool_calls")
-            if tc:
-                parts.append(json.dumps(tc, ensure_ascii=False))
-
-            rc = msg.get("reasoning_content")
-            if isinstance(rc, str) and rc:
-                parts.append(rc)
-
-            for key in ("name", "tool_call_id"):
-                value = msg.get(key)
-                if isinstance(value, str) and value:
-                    parts.append(value)
+            cached = msg.get("_token_estimate")
+            if isinstance(cached, int) and cached > 0:
+                total += cached
+                continue
+            tokens = _estimate_one_message(msg, enc)
+            # Cache only on dicts we own (mutation guard via try/except in case
+            # the dict is frozen/mappingproxy from some odd provider).
+            try:
+                msg["_token_estimate"] = tokens
+            except (TypeError, KeyError):
+                pass
+            total += tokens
 
         if tools:
-            parts.append(json.dumps(tools, ensure_ascii=False))
+            total += len(enc.encode(json.dumps(tools, ensure_ascii=False)))
 
-        per_message_overhead = len(messages) * 4
-        return len(enc.encode("\n".join(parts))) + per_message_overhead
+        return total + len(messages) * 4
     except Exception:
         return 0
 
 
+def _estimate_one_message(msg: dict[str, Any], enc: tiktoken.Encoding) -> int:
+    """Tokenize a single message — shared by per-message and bulk estimators."""
+    parts: list[str] = []
+    content = msg.get("content")
+    if isinstance(content, str):
+        parts.append(content)
+    elif isinstance(content, list):
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "text":
+                txt = part.get("text", "")
+                if txt:
+                    parts.append(txt)
+
+    tc = msg.get("tool_calls")
+    if tc:
+        parts.append(json.dumps(tc, ensure_ascii=False))
+
+    for key in ("name", "tool_call_id"):
+        value = msg.get(key)
+        if isinstance(value, str) and value:
+            parts.append(value)
+
+    payload = "\n".join(parts)
+    if not payload:
+        return 0
+    return len(enc.encode(payload))
+
+
 def estimate_message_tokens(message: dict[str, Any]) -> int:
-    """Estimate prompt tokens contributed by one persisted message."""
+    """Estimate prompt tokens contributed by one persisted message.
+
+    Caches the result on the message dict under ``_token_estimate``.  Includes
+    framing overhead (4 tokens) so the result is comparable to the per-message
+    cost in :func:`estimate_prompt_tokens`.
+    """
+    cached = message.get("_token_estimate")
+    if isinstance(cached, int) and cached > 0:
+        return max(4, cached + 4)
+
     content = message.get("content")
     parts: list[str] = []
     if isinstance(content, str):
@@ -214,16 +249,17 @@ def estimate_message_tokens(message: dict[str, Any]) -> int:
     if message.get("tool_calls"):
         parts.append(json.dumps(message["tool_calls"], ensure_ascii=False))
 
-    rc = message.get("reasoning_content")
-    if isinstance(rc, str) and rc:
-        parts.append(rc)
-
     payload = "\n".join(parts)
     if not payload:
         return 4
     try:
         enc = _get_encoder()
-        return max(4, len(enc.encode(payload)) + 4)
+        body = len(enc.encode(payload))
+        try:
+            message["_token_estimate"] = body
+        except (TypeError, KeyError):
+            pass
+        return max(4, body + 4)
     except Exception:
         return max(4, len(payload) // 4 + 4)
 

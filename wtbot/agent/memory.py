@@ -378,7 +378,7 @@ class MemoryConsolidator:
                     session.messages = session.messages[trimmed:]
                     session.last_consolidated = 0
                     logger.debug("Trimmed {} consolidated messages from {}", trimmed, session.key)
-                self.sessions.save(session)
+                await self.sessions.async_save(session)
 
                 estimated, source = self.estimate_session_prompt_tokens(session)
                 if estimated <= 0:

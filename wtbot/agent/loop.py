@@ -499,6 +499,11 @@ class AgentLoop:
             self._mcp_connect_task = asyncio.create_task(
                 self._connect_mcp(called_from_run=True)
             )
+        # Pre-warm the provider's HTTP connection in the background so the
+        # first user message doesn't pay TLS handshake + DNS resolution
+        # latency (commonly 200-500ms on cold starts).  Runs concurrently
+        # with MCP connect.
+        self.schedule_background(self.provider.prewarm())
         logger.info("Agent loop started")
 
         while self._running:
@@ -966,7 +971,7 @@ class AgentLoop:
             )
             save_msgs = [messages[-1]] + turn_new
             self._save_turn(session, save_msgs, 0)
-            self.sessions.save(session)
+            await self.sessions.async_save(session)
             # F18: consolidate only as background task (not also synchronously)
             return OutboundMessage(channel=channel, chat_id=chat_id,
                                   content=final_content or "Background task completed.")
@@ -1023,7 +1028,7 @@ class AgentLoop:
         # compaction shortens the message list.
         save_msgs = [initial_messages[-1]] + turn_new
         self._save_turn(session, save_msgs, 0)
-        self.sessions.save(session)
+        await self.sessions.async_save(session)
         # F18: single consolidation path (background only, avoids redundant sync+async)
 
         if (mt := self.tools.get("message")) and isinstance(mt, MessageTool) and mt._sent_in_turn:

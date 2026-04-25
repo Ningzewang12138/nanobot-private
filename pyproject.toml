@@ -44,6 +44,13 @@ dependencies = [
 langsmith = [
     "langsmith>=0.1.0",
 ]
+http2 = [
+    # Enables HTTP/2 multiplexing on the LLM provider client.  Saves
+    # 20-100ms TTFT on follow-up requests by reusing the TCP+TLS connection
+    # without head-of-line blocking.  Optional because not all proxies
+    # support HTTP/2 cleanly.
+    "h2>=4.0.0",
+]
 dev = [
     "pytest>=9.0.0,<10.0.0",
     "pytest-asyncio>=1.3.0,<2.0.0",

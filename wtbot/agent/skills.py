@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 from pathlib import Path
+from typing import Any
 
 # Default builtin skills directory (relative to this file)
 BUILTIN_SKILLS_DIR = Path(__file__).parent.parent / "skills"
@@ -22,6 +23,62 @@ class SkillsLoader:
         self.workspace = workspace
         self.workspace_skills = workspace / "skills"
         self.builtin_skills = builtin_skills_dir or BUILTIN_SKILLS_DIR
+        # Per-skill caches: keyed by skill name.  Each entry stores the file
+        # mtime so we only re-read SKILL.md when it actually changes.
+        # Avoids the 9-skill × 3-read-each pattern in build_skills_summary().
+        self._skill_cache: dict[str, dict[str, Any]] = {}
+        # Cache for build_skills_summary() output, invalidated when any
+        # skill file changes or skills are added/removed.
+        self._summary_cache: str | None = None
+        self._summary_skill_signature: tuple | None = None
+
+    def _read_skill_cached(self, name: str) -> tuple[str | None, Path | None]:
+        """Read a skill's SKILL.md, using mtime-based cache.
+
+        Returns ``(content, path)``.  Re-reads only if the file mtime changed.
+        """
+        # Check workspace first, then builtin (matches load_skill priority).
+        for path in (self.workspace_skills / name / "SKILL.md",
+                     (self.builtin_skills / name / "SKILL.md") if self.builtin_skills else None):
+            if path is None or not path.exists():
+                continue
+            try:
+                mtime = path.stat().st_mtime
+            except OSError:
+                mtime = 0.0
+            cached = self._skill_cache.get(name)
+            if cached and cached.get("path") == path and cached.get("mtime") == mtime:
+                return cached["content"], path
+            content = path.read_text(encoding="utf-8")
+            # Pre-compute frontmatter and wtbot metadata once.
+            frontmatter = self._parse_frontmatter(content)
+            wtbot_meta = self._parse_wtbot_metadata(frontmatter.get("metadata", "")) if frontmatter else {}
+            self._skill_cache[name] = {
+                "path": path,
+                "mtime": mtime,
+                "content": content,
+                "frontmatter": frontmatter,
+                "wtbot_meta": wtbot_meta,
+            }
+            return content, path
+        # Skill no longer exists — drop stale cache.
+        self._skill_cache.pop(name, None)
+        return None, None
+
+    @staticmethod
+    def _parse_frontmatter(content: str) -> dict:
+        """Extract simple key:value YAML frontmatter from a markdown file."""
+        if not content.startswith("---"):
+            return {}
+        match = re.match(r"^---\n(.*?)\n---", content, re.DOTALL)
+        if not match:
+            return {}
+        metadata: dict[str, str] = {}
+        for line in match.group(1).split("\n"):
+            if ":" in line:
+                key, value = line.split(":", 1)
+                metadata[key.strip()] = value.strip().strip('"\'')
+        return metadata
 
     def list_skills(self, filter_unavailable: bool = True) -> list[dict[str, str]]:
         """
@@ -66,18 +123,8 @@ class SkillsLoader:
         Returns:
             Skill content or None if not found.
         """
-        # Check workspace first
-        workspace_skill = self.workspace_skills / name / "SKILL.md"
-        if workspace_skill.exists():
-            return workspace_skill.read_text(encoding="utf-8")
-
-        # Check built-in
-        if self.builtin_skills:
-            builtin_skill = self.builtin_skills / name / "SKILL.md"
-            if builtin_skill.exists():
-                return builtin_skill.read_text(encoding="utf-8")
-
-        return None
+        content, _ = self._read_skill_cached(name)
+        return content
 
     def load_skills_for_context(self, skill_names: list[str]) -> str:
         """
@@ -98,19 +145,38 @@ class SkillsLoader:
 
         return "\n\n---\n\n".join(parts) if parts else ""
 
+    def _skills_signature(self, all_skills: list[dict[str, str]]) -> tuple:
+        """Build a cache key from skill names + their file mtimes."""
+        sig: list[tuple[str, float]] = []
+        for s in all_skills:
+            cached = self._skill_cache.get(s["name"])
+            mtime = cached["mtime"] if cached else 0.0
+            sig.append((s["name"], mtime))
+        return tuple(sig)
+
     def build_skills_summary(self) -> str:
         """
         Build a summary of all skills (name, description, path, availability).
 
         This is used for progressive loading - the agent can read the full
-        skill content using read_file when needed.
+        skill content using read_file when needed.  Result is cached and
+        only rebuilt when a SKILL.md file changes.
 
         Returns:
             XML-formatted skills summary.
         """
         all_skills = self.list_skills(filter_unavailable=False)
         if not all_skills:
+            self._summary_cache = ""
+            self._summary_skill_signature = ()
             return ""
+
+        # Pre-warm cache for all skills so signature has accurate mtimes.
+        for s in all_skills:
+            self._read_skill_cached(s["name"])
+        signature = self._skills_signature(all_skills)
+        if self._summary_cache is not None and self._summary_skill_signature == signature:
+            return self._summary_cache
 
         def escape_xml(s: str) -> str:
             return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -137,7 +203,10 @@ class SkillsLoader:
             lines.append("  </skill>")
         lines.append("</skills>")
 
-        return "\n".join(lines)
+        result = "\n".join(lines)
+        self._summary_cache = result
+        self._summary_skill_signature = signature
+        return result
 
     def _get_missing_requirements(self, skill_meta: dict) -> str:
         """Get a description of missing requirements."""
@@ -186,9 +255,11 @@ class SkillsLoader:
         return True
 
     def _get_skill_meta(self, name: str) -> dict:
-        """Get wtbot metadata for a skill (cached in frontmatter)."""
-        meta = self.get_skill_metadata(name) or {}
-        return self._parse_wtbot_metadata(meta.get("metadata", ""))
+        """Get wtbot metadata for a skill (cached, no extra file reads)."""
+        # Trigger cache fill if needed.
+        self._read_skill_cached(name)
+        cached = self._skill_cache.get(name)
+        return cached.get("wtbot_meta", {}) if cached else {}
 
     def get_always_skills(self) -> list[str]:
         """Get skills marked as always=true that meet requirements."""
@@ -202,7 +273,7 @@ class SkillsLoader:
 
     def get_skill_metadata(self, name: str) -> dict | None:
         """
-        Get metadata from a skill's frontmatter.
+        Get metadata from a skill's frontmatter (cached).
 
         Args:
             name: Skill name.
@@ -210,19 +281,10 @@ class SkillsLoader:
         Returns:
             Metadata dict or None.
         """
-        content = self.load_skill(name)
-        if not content:
+        # Trigger cache fill if needed.
+        self._read_skill_cached(name)
+        cached = self._skill_cache.get(name)
+        if not cached:
             return None
-
-        if content.startswith("---"):
-            match = re.match(r"^---\n(.*?)\n---", content, re.DOTALL)
-            if match:
-                # Simple YAML parsing
-                metadata = {}
-                for line in match.group(1).split("\n"):
-                    if ":" in line:
-                        key, value = line.split(":", 1)
-                        metadata[key.strip()] = value.strip().strip('"\'')
-                return metadata
-
-        return None
+        frontmatter = cached.get("frontmatter")
+        return frontmatter or None
