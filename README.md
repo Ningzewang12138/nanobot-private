@@ -12,9 +12,9 @@
 
 ## What is wtbot?
 
-wtbot is a CLI-focused AI agent framework. It is a stripped-down fork of [nanobot](https://github.com/HKUDS/nanobot), removing all messaging platform adapters (Telegram, Discord, Slack, WeChat, etc.) and retaining only the core agent engine. What remains is a clean, extensible AI agent you interact with in your terminal, through a REST API, or via a built-in Web UI.
+wtbot is a CLI-focused AI agent framework designed for developers who want a personal AI assistant that runs locally, supports 25+ LLM providers, can use tools (file I/O, shell, web, MCP), and doesn't require cloud infrastructure.
 
-It is designed for developers who want a personal AI assistant that runs locally, supports 25+ LLM providers, can use tools (file I/O, shell, web, MCP), and doesn't require cloud infrastructure.
+You interact with wtbot in your terminal, through a REST API, or via a built-in Web UI.
 
 ## Features
 
@@ -26,7 +26,7 @@ It is designed for developers who want a personal AI assistant that runs locally
 | **Terminal Client** | Standalone Rich-based client for the REST API |
 | **25+ LLM Providers** | Anthropic, OpenAI, DeepSeek, Gemini, Groq, Ollama, OpenRouter, and more |
 | **Tool System** | File I/O, shell execution, web search/fetch, cron scheduling, subagent spawning |
-| **MCP Support** | Connect to any Model Context Protocol server (stdio/HTTP), hot-reload |
+| **MCP Support** | Connect to any Model Context Protocol server (stdio/SSE/streamable HTTP), hot-reload, circuit breaker, auto-reconnect |
 | **Memory** | Long-term memory consolidation with automatic context compaction |
 | **Skills** | Markdown-based skill injection (GitHub, weather, cron, summarize, etc.) |
 | **Session Management** | Persistent sessions with JSONL storage, multi-session selection |
@@ -56,7 +56,7 @@ wtbot serve
 ```bash
 wtbot agent                      # Interactive chat (session selection on startup)
 wtbot agent -m "Hello"           # Single message mode
-wtbot serve                      # Start REST API + Web UI (default port 8000)
+wtbot serve                      # Start REST API + Web UI (default port 8200)
 wtbot serve --port 8321          # Custom port
 wtbot status                     # Show config and provider status
 wtbot onboard --wizard           # Initialize config
@@ -89,11 +89,11 @@ Slash commands support auto-completion after typing `/`.
 | `GET` | `/sessions/{id}/messages` | Fetch message history |
 | `DELETE` | `/sessions/{id}` | Delete a session |
 
-API authentication is optional — set `api.apiKey` in config to enable `X-API-Key` header requirement. Interactive docs available at `/docs` (Swagger).
+API authentication is optional -- set `api.apiKey` in config to enable `X-API-Key` header requirement. Interactive docs available at `/docs` (Swagger).
 
 ### Web UI
 
-Visit `http://localhost:8000/ui` after `wtbot serve`. Features:
+Visit `http://localhost:8200/ui` after `wtbot serve`. Features:
 - Real-time SSE streaming with Markdown rendering
 - Session sidebar (create, switch, delete)
 - MCP server management panel
@@ -119,6 +119,37 @@ wtbot-client --session my-session         # Resume session
 | `message` | Send messages to chat channels |
 | `spawn` | Delegate subtasks to subagents |
 | MCP tools | Dynamically loaded from connected MCP servers |
+
+## MCP (Model Context Protocol)
+
+wtbot connects to external MCP servers to dynamically extend its tool set. Key features:
+
+- **Transport support**: stdio, SSE, and streamable HTTP
+- **Per-server isolation**: each server runs in its own async context -- one server's failure doesn't affect others
+- **Circuit breaker**: after 3 consecutive failures, a tool is tripped and returns instant errors without contacting the server
+- **Auto-reconnect**: disconnected servers are automatically detected and reconnection is scheduled in the background
+- **Hot-reload**: use `/mcp reload` or `POST /mcp/reload` to add/remove servers without restarting
+
+Configuration in `~/.wtbot/config.json`:
+
+```json
+{
+  "tools": {
+    "mcpServers": {
+      "filesystem": {
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path"],
+        "enabledTools": ["*"]
+      },
+      "remote-api": {
+        "url": "https://mcp.example.com/sse",
+        "enabledTools": ["query", "submit"],
+        "headers": { "Authorization": "Bearer ..." }
+      }
+    }
+  }
+}
+```
 
 ## Built-in Skills
 
@@ -178,7 +209,7 @@ Config file: `~/.wtbot/config.json`
   },
   "api": {
     "apiKey": "",
-    "allowedOrigins": ["http://localhost:3000", "http://localhost:8000"]
+    "allowedOrigins": ["http://localhost:3000", "http://localhost:8200"]
   }
 }
 ```
@@ -188,7 +219,7 @@ Environment variables with `WTBOT_` prefix override config values (e.g., `WTBOT_
 ## Project Structure
 
 ```
-wtbot/                    # ~13,000 lines across 65 Python files
+wtbot/
   agent/                        # Core agent engine
     loop.py                     #   Main agent loop, message dispatch, auto-continuation
     runner.py                   #   LLM call loop with tool execution
@@ -205,7 +236,7 @@ wtbot/                    # ~13,000 lines across 65 Python files
       filesystem.py             #     File I/O tools
       web.py                    #     Web search and fetch
       message.py                #     Inter-agent messaging
-      mcp.py                    #     MCP tool bridge
+      mcp.py                    #     MCP tool bridge (circuit breaker, per-server isolation)
       cron.py                   #     Cron scheduling tool
       spawn.py                  #     Subagent spawning tool
   api/                          # REST API layer
@@ -238,17 +269,12 @@ wtbot/                    # ~13,000 lines across 65 Python files
     network.py                  #   SSRF protection, URL validation
   session/                      # Session persistence
     manager.py                  #   JSONL session storage with atomic writes
-    models.py                   #   Session data model
   skills/                       # Built-in skill definitions (Markdown)
   static/                       # Web UI (single-file HTML)
-  templates/                    # Default workspace templates
-  utils/                        # Shared utilities
-    helpers.py                  #   Token estimation, text processing
-    evaluator.py                #   Safe expression evaluator
   errors.py                     # Structured exception hierarchy
 ```
 
-## Architecture Overview
+## Architecture
 
 ```
                     +-----------+
@@ -292,25 +318,12 @@ wtbot/                    # ~13,000 lines across 65 Python files
 
 ## Security
 
-- **API key auth** — optional `X-API-Key` header for REST API
-- **CORS** — defaults to localhost-only; configurable via `api.allowedOrigins`
-- **SSRF protection** — DNS resolution check blocks requests to private/internal addresses (including IPv4-mapped IPv6)
-- **Shell guards** — blocks dangerous patterns (`rm -rf`, `dd`, `shutdown`, path traversal)
-- **File sandboxing** — `tools.restrictToWorkspace: true` confines file ops to workspace
-- **Timing-safe auth** — `hmac.compare_digest()` for API key comparison
-
-## Roadmap
-
-- [ ] Plugin system for custom tool packages
-- [ ] Multi-agent collaboration (agent-to-agent delegation beyond subagents)
-- [ ] Conversation branching and tree-based history
-- [ ] Voice input/output integration
-- [ ] Built-in RAG with local vector store
-- [ ] Container sandboxing for shell execution
-- [ ] Streaming Web UI improvements (tool call visualization, token cost display)
-- [ ] OpenAPI spec-based auto-tool generation
-- [ ] Session export/import (JSON, Markdown)
-- [ ] Provider benchmarking and auto-selection
+- **API key auth** -- optional `X-API-Key` header for REST API
+- **CORS** -- defaults to localhost-only; configurable via `api.allowedOrigins`
+- **SSRF protection** -- DNS resolution check blocks requests to private/internal addresses (including IPv4-mapped IPv6)
+- **Shell guards** -- blocks dangerous patterns (`rm -rf`, `dd`, `shutdown`, path traversal)
+- **File sandboxing** -- `tools.restrictToWorkspace: true` confines file ops to workspace
+- **Timing-safe auth** -- `hmac.compare_digest()` for API key comparison
 
 ## Requirements
 
@@ -327,9 +340,9 @@ MIT
 
 ## wtbot 是什么？
 
-wtbot 是一个专注于命令行的 AI 智能体框架。它是 [nanobot](https://github.com/HKUDS/nanobot) 的精简分支，移除了所有即时通讯平台适配器（Telegram、Discord、Slack、微信等），只保留核心智能体引擎。你可以在终端中直接与它交互，也可以通过 REST API 或内置 Web UI 使用。
+wtbot 是一个专注于命令行的 AI 智能体框架，面向开发者设计：本地运行、支持 25+ LLM 服务商、具备工具调用能力（文件操作、Shell、网页搜索、MCP），无需云基础设施。
 
-它面向开发者设计：本地运行、支持 25+ LLM 服务商、具备工具调用能力（文件操作、Shell、网页搜索、MCP），无需云基础设施。
+你可以在终端中直接与它交互，也可以通过 REST API 或内置 Web UI 使用。
 
 ## 功能特性
 
@@ -341,7 +354,7 @@ wtbot 是一个专注于命令行的 AI 智能体框架。它是 [nanobot](https
 | **终端客户端** | 基于 Rich 的独立 REST API 客户端 |
 | **25+ LLM 服务商** | Anthropic、OpenAI、DeepSeek、Gemini、Groq、Ollama、OpenRouter 等 |
 | **工具系统** | 文件读写、Shell 执行、网页搜索/抓取、定时任务、子智能体 |
-| **MCP 支持** | 连接任意 MCP 服务器（stdio/HTTP），支持热重载 |
+| **MCP 支持** | 连接任意 MCP 服务器（stdio/SSE/streamable HTTP），热重载、熔断器、自动重连 |
 | **记忆系统** | 长期记忆整合，自动上下文压缩 |
 | **技能系统** | 基于 Markdown 的技能注入（GitHub、天气、定时、摘要等） |
 | **会话管理** | 持久化会话（JSONL 存储），启动时多会话选择 |
@@ -371,7 +384,7 @@ wtbot serve
 ```bash
 wtbot agent                      # 交互式聊天（启动时选择会话）
 wtbot agent -m "你好"            # 单条消息模式
-wtbot serve                      # 启动 REST API + Web UI（默认 8000 端口）
+wtbot serve                      # 启动 REST API + Web UI（默认 8200 端口）
 wtbot serve --port 8321          # 自定义端口
 wtbot status                     # 查看配置和服务商状态
 wtbot onboard --wizard           # 初始化配置
@@ -403,11 +416,11 @@ wtbot onboard --wizard           # 初始化配置
 | `GET` | `/sessions/{id}/messages` | 获取消息历史 |
 | `DELETE` | `/sessions/{id}` | 删除会话 |
 
-API 认证可选 —— 在配置中设置 `api.apiKey` 启用 `X-API-Key` 请求头验证。交互式文档访问 `/docs`（Swagger）。
+API 认证可选 -- 在配置中设置 `api.apiKey` 启用 `X-API-Key` 请求头验证。交互式文档访问 `/docs`（Swagger）。
 
 ### Web UI
 
-`wtbot serve` 后访问 `http://localhost:8000/ui`：
+`wtbot serve` 后访问 `http://localhost:8200/ui`：
 - 实时 SSE 流式输出，Markdown 渲染
 - 会话侧边栏（创建、切换、删除）
 - MCP 服务器管理面板
@@ -433,6 +446,16 @@ wtbot-client --session my-session         # 恢复会话
 | `message` | 向聊天频道发送消息 |
 | `spawn` | 委派子任务给子智能体 |
 | MCP 工具 | 从连接的 MCP 服务器动态加载 |
+
+## MCP（模型上下文协议）
+
+wtbot 通过连接外部 MCP 服务器来动态扩展工具集。核心特性：
+
+- **传输协议**: stdio、SSE、streamable HTTP
+- **独立隔离**: 每个服务器有独立的异步上下文，一个服务器崩溃不影响其他服务器
+- **熔断器**: 连续 3 次失败后自动熔断，避免阻塞等待不可达的服务器
+- **自动重连**: 后台自动检测断连的服务器并发起重连
+- **热重载**: 使用 `/mcp reload` 或 `POST /mcp/reload` 无需重启即可增删服务器
 
 ## 内置技能
 
@@ -492,7 +515,7 @@ wtbot-client --session my-session         # 恢复会话
   },
   "api": {
     "apiKey": "",
-    "allowedOrigins": ["http://localhost:3000", "http://localhost:8000"]
+    "allowedOrigins": ["http://localhost:3000", "http://localhost:8200"]
   }
 }
 ```
@@ -502,7 +525,7 @@ wtbot-client --session my-session         # 恢复会话
 ## 项目结构
 
 ```
-wtbot/                    # 约 13,000 行代码，65 个 Python 文件
+wtbot/
   agent/                        # 核心智能体引擎
     loop.py                     #   主循环、消息分发、自动续行
     runner.py                   #   LLM 调用循环 + 工具执行
@@ -513,54 +536,24 @@ wtbot/                    # 约 13,000 行代码，65 个 Python 文件
     skills.py                   #   技能加载与注入
     hook.py                     #   智能体生命周期钩子（流式、进度）
     tools/                      #   内置工具实现
-      base.py                   #     工具基类和工厂
-      registry.py               #     工具注册与分发
-      shell.py                  #     Shell 命令执行
-      filesystem.py             #     文件读写工具
-      web.py                    #     网页搜索与抓取
-      message.py                #     跨智能体消息
-      mcp.py                    #     MCP 工具桥接
-      cron.py                   #     定时调度工具
-      spawn.py                  #     子智能体创建工具
-  api/                          # REST API 层
-    server.py                   #   FastAPI 服务（同步、SSE、WebSocket）
+      mcp.py                    #     MCP 工具桥接（熔断器、独立隔离）
+      ...
+  api/                          # REST API 层（FastAPI、SSE、WebSocket）
   bus/                          # 内部异步消息总线
-  cli/                          # CLI 入口
-    commands.py                 #   Typer 命令 + prompt_toolkit 输入
-    stream.py                   #   Rich 流式渲染器
+  cli/                          # CLI 入口（Typer + prompt_toolkit）
   client.py                     # 独立终端聊天客户端
   command/                      # 斜杠命令系统
-    builtin.py                  #   内置命令处理器
-    router.py                   #   命令路由（优先级 + 普通分发）
-  config/                       # 配置管理
-    schema.py                   #   Pydantic 配置模型
-    loader.py                   #   配置加载、迁移、引导
-    paths.py                    #   路径解析
+  config/                       # 配置管理（Pydantic 模型）
   cron/                         # 定时任务服务
-    service.py                  #   基于文件存储的 Cron 运行器
-    types.py                    #   任务类型定义
-  providers/                    # LLM 服务商
-    base.py                     #   服务商协议和响应类型
-    factory.py                  #   从配置创建服务商
-    resolver.py                 #   模型到服务商的匹配
-    anthropic_provider.py       #   Anthropic（原生 SDK）
-    openai_compat_provider.py   #   OpenAI 兼容（覆盖 20+ 服务商）
-    transcription.py            #   语音转文字服务
-  security/                     # 安全工具
-    network.py                  #   SSRF 防护、URL 验证
-  session/                      # 会话持久化
-    manager.py                  #   JSONL 会话存储（原子写入）
-    models.py                   #   会话数据模型
+  providers/                    # LLM 服务商（Anthropic 原生 + OpenAI 兼容）
+  security/                     # 安全工具（SSRF 防护、URL 验证）
+  session/                      # 会话持久化（JSONL、原子写入）
   skills/                       # 内置技能定义（Markdown）
   static/                       # Web UI（单文件 HTML）
-  templates/                    # 默认工作区模板
-  utils/                        # 共享工具
-    helpers.py                  #   Token 估算、文本处理
-    evaluator.py                #   安全表达式求值器
   errors.py                     # 结构化异常层级
 ```
 
-## 架构概览
+## 架构
 
 ```
                     +-----------+
@@ -604,25 +597,12 @@ wtbot/                    # 约 13,000 行代码，65 个 Python 文件
 
 ## 安全
 
-- **API 密钥认证** —— REST API 可选 `X-API-Key` 头部
-- **CORS** —— 默认仅允许 localhost，可通过 `api.allowedOrigins` 配置
-- **SSRF 防护** —— DNS 解析检查，阻止访问私有/内网地址（含 IPv4 映射 IPv6）
-- **Shell 防护** —— 拦截危险命令（`rm -rf`、`dd`、`shutdown`、路径穿越）
-- **文件沙箱** —— `tools.restrictToWorkspace: true` 限制文件操作在工作区内
-- **时序安全认证** —— `hmac.compare_digest()` 常量时间密钥比较
-
-## 路线图
-
-- [ ] 插件系统（自定义工具包）
-- [ ] 多智能体协作（超越子智能体的 Agent-to-Agent 委派）
-- [ ] 对话分支与树形历史
-- [ ] 语音输入/输出集成
-- [ ] 内置 RAG（本地向量存储）
-- [ ] 容器化沙箱执行 Shell 命令
-- [ ] Web UI 增强（工具调用可视化、Token 成本展示）
-- [ ] 基于 OpenAPI 规范的自动工具生成
-- [ ] 会话导入/导出（JSON、Markdown）
-- [ ] 服务商性能评测与自动选择
+- **API 密钥认证** -- REST API 可选 `X-API-Key` 头部
+- **CORS** -- 默认仅允许 localhost，可通过 `api.allowedOrigins` 配置
+- **SSRF 防护** -- DNS 解析检查，阻止访问私有/内网地址（含 IPv4 映射 IPv6）
+- **Shell 防护** -- 拦截危险命令（`rm -rf`、`dd`、`shutdown`、路径穿越）
+- **文件沙箱** -- `tools.restrictToWorkspace: true` 限制文件操作在工作区内
+- **时序安全认证** -- `hmac.compare_digest()` 常量时间密钥比较
 
 ## 系统要求
 
