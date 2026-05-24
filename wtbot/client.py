@@ -153,18 +153,7 @@ class ClientStreamRenderer:
 
         elif etype == "done":
             self._stop()
-            usage = event.get("usage") or {}
-            elapsed_ms = event.get("elapsed_ms") or 0
-            parts: list[str] = []
-            if usage:
-                inp = usage.get("input_tokens", usage.get("prompt_tokens", 0))
-                out = usage.get("output_tokens", usage.get("completion_tokens", 0))
-                if inp or out:
-                    parts.append(f"tokens: {inp} in / {out} out")
-            if elapsed_ms:
-                parts.append(f"⏱ {_format_elapsed(elapsed_ms)}")
-            if parts:
-                console.print(f"[dim]{' · '.join(parts)}[/dim]")
+            _print_usage_summary(event.get("usage") or {}, event.get("elapsed_ms") or 0)
             return event.get("response", "")
 
         elif etype == "error":
@@ -338,8 +327,8 @@ def _show_status(api: WtbotApiClient, state: dict):
 def main():
     parser = argparse.ArgumentParser(description="wtbot API terminal client")
     parser.add_argument(
-        "--url", default="http://127.0.0.1:8000",
-        help="Base URL of the wtbot serve API (default: http://127.0.0.1:8000)",
+        "--url", default="http://127.0.0.1:8200",
+        help="Base URL of the wtbot serve API (default: http://127.0.0.1:8200)",
     )
     parser.add_argument(
         "--session", "-s", default=None,
@@ -487,8 +476,10 @@ def _send_sync(api: WtbotApiClient, message: str, state: dict):
         console.print(content)
     console.print()
 
-    usage = data.get("usage", {})
-    elapsed_ms = data.get("elapsed_ms", 0)
+    _print_usage_summary(data.get("usage", {}), data.get("elapsed_ms", 0))
+
+
+def _print_usage_summary(usage: dict, elapsed_ms: int) -> None:
     parts: list[str] = []
     if usage:
         inp = usage.get("input_tokens", usage.get("prompt_tokens", 0))

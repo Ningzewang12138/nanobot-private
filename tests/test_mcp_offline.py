@@ -1,4 +1,4 @@
-"""Regression tests for F36 / F37 — MCP offline must not block AgentLoop.run().
+"""Regression tests for F36 / F37 / F38 — MCP offline must not block AgentLoop.run().
 
 F36 (startup connect)
 ---------------------
@@ -328,6 +328,165 @@ async def test_close_mcp_cancels_hanging_auto_reload(tmp_path: Path) -> None:
         )
     finally:
         release_reload.set()
+        loop.stop()
+        run_task.cancel()
+        try:
+            await run_task
+        except BaseException:
+            pass
+
+
+# ---------------------------------------------------------------------------
+# F38 — Circuit breaker and auto-reconnect
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_circuit_breaker_trips_after_consecutive_failures() -> None:
+    """MCPToolWrapper must trip after _TRIP_THRESHOLD consecutive failures.
+
+    Once tripped, execute() returns an instant error without calling the
+    session, and invokes the on_trip callback.
+    """
+    from wtbot.agent.tools.mcp import MCPToolWrapper
+
+    # Fake session that always raises
+    class _FailSession:
+        async def call_tool(self, name, arguments=None):
+            raise ConnectionError("pipe broken")
+
+    # Fake tool_def
+    tool_def = type("TD", (), {"name": "search", "description": "test", "inputSchema": None})()
+
+    wrapper = MCPToolWrapper(_FailSession(), "test_server", tool_def, tool_timeout=2)
+
+    tripped_servers: list[str] = []
+    wrapper.on_trip = lambda name: tripped_servers.append(name)
+
+    # First two failures — not tripped yet
+    r1 = await wrapper.execute(query="hello")
+    assert r1.startswith("Error:")
+    assert not wrapper.tripped
+
+    r2 = await wrapper.execute(query="hello")
+    assert r2.startswith("Error:")
+    assert not wrapper.tripped
+
+    # Third failure — trips the breaker
+    r3 = await wrapper.execute(query="hello")
+    assert r3.startswith("Error:")
+    assert wrapper.tripped
+    assert tripped_servers == ["test_server"]
+
+    # Fourth call — instant error, no session call
+    r4 = await wrapper.execute(query="hello")
+    assert "circuit breaker tripped" in r4
+    assert "unreachable" in r4
+
+
+@pytest.mark.asyncio
+async def test_circuit_breaker_resets_on_explicit_reset() -> None:
+    """MCPToolWrapper.reset() must clear the tripped state."""
+    from wtbot.agent.tools.mcp import MCPToolWrapper
+
+    class _FailSession:
+        async def call_tool(self, name, arguments=None):
+            raise ConnectionError("gone")
+
+    tool_def = type("TD", (), {"name": "t", "description": "t", "inputSchema": None})()
+    wrapper = MCPToolWrapper(_FailSession(), "srv", tool_def, tool_timeout=2)
+
+    # Trip it
+    for _ in range(3):
+        await wrapper.execute()
+    assert wrapper.tripped
+
+    # Reset
+    wrapper.reset()
+    assert not wrapper.tripped
+    assert wrapper._consecutive_failures == 0
+
+
+@pytest.mark.asyncio
+async def test_circuit_breaker_success_resets_failure_count() -> None:
+    """A successful call must reset the consecutive failure counter."""
+    from wtbot.agent.tools.mcp import MCPToolWrapper
+
+    # Session that succeeds
+    class _OkSession:
+        async def call_tool(self, name, arguments=None):
+            from mcp import types
+            return type("R", (), {"content": [types.TextContent(type="text", text="ok")]})()
+
+    # Session that fails
+    class _FailSession:
+        async def call_tool(self, name, arguments=None):
+            raise ConnectionError("broken")
+
+    tool_def = type("TD", (), {"name": "t", "description": "t", "inputSchema": None})()
+
+    # Fail twice (below threshold)
+    wrapper = MCPToolWrapper(_FailSession(), "srv", tool_def, tool_timeout=2)
+    await wrapper.execute()
+    await wrapper.execute()
+    assert wrapper._consecutive_failures == 2
+
+    # Now swap to a good session and succeed
+    wrapper._session = _OkSession()
+    result = await wrapper.execute()
+    assert "ok" in result
+    assert wrapper._consecutive_failures == 0
+    assert not wrapper.tripped
+
+
+@pytest.mark.asyncio
+async def test_trip_callback_marks_loop_disconnected(tmp_path: Path) -> None:
+    """_on_mcp_tool_trip must remove server from connected set and clear backoff."""
+    loop = _make_loop(tmp_path)
+    loop._mcp_connected_servers.add("offline-server")
+    loop._mcp_retry_after = 9999999.0
+
+    loop._on_mcp_tool_trip("offline-server")
+
+    assert "offline-server" not in loop._mcp_connected_servers
+    assert loop._mcp_connected is False
+    assert loop._mcp_retry_after == 0.0
+
+
+@pytest.mark.asyncio
+async def test_idle_tick_schedules_reconnect_when_disconnected(tmp_path: Path) -> None:
+    """run() idle tick must schedule _safe_reconnect_mcp when MCP is disconnected.
+
+    This verifies the F38 fix: in the bus-based path, a disconnected MCP
+    must auto-retry instead of staying broken forever.
+    """
+    loop = _make_loop(tmp_path)
+
+    # Make connect a no-op so run() starts cleanly
+    async def _noop_connect(called_from_run: bool = False) -> None:
+        return
+
+    loop._connect_mcp = _noop_connect  # type: ignore[assignment]
+
+    reconnect_called = asyncio.Event()
+
+    async def _mock_reconnect() -> None:
+        reconnect_called.set()
+
+    loop._safe_reconnect_mcp = _mock_reconnect  # type: ignore[assignment]
+
+    # Simulate: MCP failed at startup (no servers connected)
+    loop._mcp_connected_servers.clear()
+    loop._mcp_retry_after = 0.0  # expired backoff
+    # Prime counter so idle tick fires immediately
+    loop._mcp_check_counter = 4
+
+    run_task = asyncio.create_task(loop.run())
+    try:
+        # Wait for the reconnect to be scheduled by the idle tick
+        await asyncio.wait_for(reconnect_called.wait(), timeout=3.0)
+        assert loop._mcp_reconnect_task is not None
+    finally:
         loop.stop()
         run_task.cancel()
         try:

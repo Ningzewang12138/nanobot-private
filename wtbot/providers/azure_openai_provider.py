@@ -19,7 +19,7 @@ _AZURE_MSG_KEYS = frozenset({"role", "content", "tool_calls", "tool_call_id", "n
 class AzureOpenAIProvider(LLMProvider):
     """
     Azure OpenAI provider with API version 2024-10-21 compliance.
-    
+
     Features:
     - Hardcoded API version 2024-10-21
     - Uses model field as Azure deployment name in URL path

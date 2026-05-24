@@ -5,15 +5,23 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import time
 import uuid
 import weakref
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-import time
-
-from fastapi import Depends, FastAPI, HTTPException, Query, Response, Security, WebSocket, WebSocketDisconnect
+from fastapi import (
+    Depends,
+    FastAPI,
+    HTTPException,
+    Query,
+    Response,
+    Security,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.security import APIKeyHeader
@@ -22,6 +30,8 @@ from loguru import logger
 from pydantic import BaseModel, Field
 
 from wtbot import __version__
+
+_WS_SKIP_META_KEYS = frozenset(("_progress", "_stream_delta", "_stream_end", "_streamed"))
 
 # ---------------------------------------------------------------------------
 # Request / Response schemas
@@ -166,12 +176,11 @@ def create_app(agent_loop, session_manager, api_config=None, bus=None) -> FastAP
         ws_task: asyncio.Task | None = None
         if bus is not None:
             async def _ws_outbound_loop() -> None:
-                _SKIP = frozenset(("_progress", "_stream_delta", "_stream_end", "_streamed"))
                 while True:
                     try:
                         msg = await asyncio.wait_for(bus.consume_outbound(), timeout=1.0)
                         meta = msg.metadata or {}
-                        if any(meta.get(k) for k in _SKIP):
+                        if any(meta.get(k) for k in _WS_SKIP_META_KEYS):
                             continue
                         if not msg.content:
                             continue

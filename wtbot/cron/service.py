@@ -121,10 +121,10 @@ class CronService:
                             to=j["payload"].get("to"),
                         ),
                         state=CronJobState(
-                            next_run_at_ms=j.get("state", {}).get("nextRunAtMs"),
-                            last_run_at_ms=j.get("state", {}).get("lastRunAtMs"),
-                            last_status=j.get("state", {}).get("lastStatus"),
-                            last_error=j.get("state", {}).get("lastError"),
+                            next_run_at_ms=(st := j.get("state", {})).get("nextRunAtMs"),
+                            last_run_at_ms=st.get("lastRunAtMs"),
+                            last_status=st.get("lastStatus"),
+                            last_error=st.get("lastError"),
                             run_history=[
                                 CronRunRecord(
                                     run_at_ms=r["runAtMs"],
@@ -132,7 +132,7 @@ class CronService:
                                     duration_ms=r.get("durationMs", 0),
                                     error=r.get("error"),
                                 )
-                                for r in j.get("state", {}).get("runHistory", [])
+                                for r in st.get("runHistory", [])
                             ],
                         ),
                         created_at_ms=j.get("createdAtMs", 0),

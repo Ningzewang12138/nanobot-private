@@ -33,6 +33,31 @@ def _is_private(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     return any(addr in net for net in _BLOCKED_NETWORKS)
 
 
+async def _resolve_and_check_private(
+    hostname: str, label: str,
+) -> tuple[bool, str]:
+    """Resolve hostname and check all addresses against the blocked list.
+
+    Returns (ok, error_message).
+    """
+    try:
+        infos = await asyncio.to_thread(
+            socket.getaddrinfo, hostname, None, socket.AF_UNSPEC, socket.SOCK_STREAM
+        )
+    except socket.gaierror:
+        return False, f"Cannot resolve {label}: {hostname}"
+
+    for info in infos:
+        try:
+            addr = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            continue
+        if _is_private(addr):
+            return False, f"{label} {hostname} resolves to private/internal address {addr}"
+
+    return True, ""
+
+
 async def validate_url_target(url: str) -> tuple[bool, str]:
     """Validate a URL is safe to fetch: scheme, hostname, and resolved IPs.
 
@@ -53,22 +78,7 @@ async def validate_url_target(url: str) -> tuple[bool, str]:
     if not hostname:
         return False, "Missing hostname"
 
-    try:
-        infos = await asyncio.to_thread(
-            socket.getaddrinfo, hostname, None, socket.AF_UNSPEC, socket.SOCK_STREAM
-        )
-    except socket.gaierror:
-        return False, f"Cannot resolve hostname: {hostname}"
-
-    for info in infos:
-        try:
-            addr = ipaddress.ip_address(info[4][0])
-        except ValueError:
-            continue
-        if _is_private(addr):
-            return False, f"Blocked: {hostname} resolves to private/internal address {addr}"
-
-    return True, ""
+    return await _resolve_and_check_private(hostname, "Blocked:")
 
 
 async def validate_resolved_url(url: str) -> tuple[bool, str]:
@@ -86,23 +96,9 @@ async def validate_resolved_url(url: str) -> tuple[bool, str]:
         addr = ipaddress.ip_address(hostname)
         if _is_private(addr):
             return False, f"Redirect target is a private address: {addr}"
+        return True, ""
     except ValueError:
-        # hostname is a domain name, resolve it
-        try:
-            infos = await asyncio.to_thread(
-                socket.getaddrinfo, hostname, None, socket.AF_UNSPEC, socket.SOCK_STREAM
-            )
-        except socket.gaierror:
-            return False, f"Cannot resolve redirect target: {hostname}"
-        for info in infos:
-            try:
-                addr = ipaddress.ip_address(info[4][0])
-            except ValueError:
-                continue
-            if _is_private(addr):
-                return False, f"Redirect target {hostname} resolves to private address {addr}"
-
-    return True, ""
+        return await _resolve_and_check_private(hostname, "Redirect target")
 
 
 async def contains_internal_url(command: str) -> bool:

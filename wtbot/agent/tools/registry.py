@@ -4,6 +4,8 @@ from typing import Any
 
 from wtbot.agent.tools.base import Tool
 
+_HINT = "\n\n[Analyze the error above and try a different approach.]"
+
 
 class ToolRegistry:
     """
@@ -44,8 +46,6 @@ class ToolRegistry:
 
     async def execute(self, name: str, params: dict[str, Any]) -> Any:
         """Execute a tool by name with given parameters."""
-        _HINT = "\n\n[Analyze the error above and try a different approach.]"
-
         tool = self._tools.get(name)
         if not tool:
             return f"Error: Tool '{name}' not found. Available: {', '.join(self.tool_names)}"

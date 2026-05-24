@@ -281,6 +281,21 @@ class WebFetchTool(Tool):
             result = await self._fetch_readability(url, extractMode, max_chars)
         return result
 
+    @staticmethod
+    def _build_fetch_result(
+        url: str, final_url: str, status: int,
+        extractor: str, text: str, max_chars: int,
+    ) -> str:
+        truncated = len(text) > max_chars
+        if truncated:
+            text = text[:max_chars]
+        text = f"{_UNTRUSTED_BANNER}\n\n{text}"
+        return json.dumps({
+            "url": url, "finalUrl": final_url, "status": status,
+            "extractor": extractor, "truncated": truncated, "length": len(text),
+            "untrusted": True, "text": text,
+        }, ensure_ascii=False)
+
     async def _fetch_jina(self, url: str, max_chars: int) -> str | None:
         """Try fetching via Jina Reader API. Returns None on failure."""
         try:
@@ -306,16 +321,7 @@ class WebFetchTool(Tool):
 
             if title:
                 text = f"# {title}\n\n{text}"
-            truncated = len(text) > max_chars
-            if truncated:
-                text = text[:max_chars]
-            text = f"{_UNTRUSTED_BANNER}\n\n{text}"
-
-            return json.dumps({
-                "url": url, "finalUrl": data.get("url", url), "status": r.status_code,
-                "extractor": "jina", "truncated": truncated, "length": len(text),
-                "untrusted": True, "text": text,
-            }, ensure_ascii=False)
+            return self._build_fetch_result(url, data.get("url", url), r.status_code, "jina", text, max_chars)
         except Exception as e:
             logger.debug("Jina Reader failed for {}, falling back to readability: {}", url, e)
             return None
@@ -354,16 +360,7 @@ class WebFetchTool(Tool):
             else:
                 text, extractor = r.text, "raw"
 
-            truncated = len(text) > max_chars
-            if truncated:
-                text = text[:max_chars]
-            text = f"{_UNTRUSTED_BANNER}\n\n{text}"
-
-            return json.dumps({
-                "url": url, "finalUrl": str(r.url), "status": r.status_code,
-                "extractor": extractor, "truncated": truncated, "length": len(text),
-                "untrusted": True, "text": text,
-            }, ensure_ascii=False)
+            return self._build_fetch_result(url, str(r.url), r.status_code, extractor, text, max_chars)
         except httpx.ProxyError as e:
             logger.error("WebFetch proxy error for {}: {}", url, e)
             return json.dumps({"error": f"Proxy error: {e}", "url": url}, ensure_ascii=False)

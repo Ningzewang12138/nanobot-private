@@ -16,7 +16,6 @@ from openai import AsyncOpenAI
 
 from wtbot.providers.base import LLMProvider, LLMResponse, ToolCallRequest
 
-
 # Whether the optional ``h2`` package is available — gates HTTP/2 support.
 # HTTP/2 multiplexing eliminates TCP+TLS round-trips for follow-up requests
 # (every agent iteration is a new request to the same host), so when
@@ -70,7 +69,7 @@ _ALNUM = string.ascii_letters + string.digits
 _STANDARD_TC_KEYS = frozenset({"id", "type", "index", "function"})
 _STANDARD_FN_KEYS = frozenset({"name", "arguments"})
 _DEFAULT_OPENROUTER_HEADERS = {
-    "HTTP-Referer": "https://github.com/HKUDS/nanobot",
+    "HTTP-Referer": "https://github.com/niconielsen32/wtbot",
     "X-OpenRouter-Title": "wtbot",
     "X-OpenRouter-Categories": "cli-agent,personal-agent",
 }

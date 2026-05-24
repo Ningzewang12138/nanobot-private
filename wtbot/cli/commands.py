@@ -36,6 +36,8 @@ from wtbot.config.paths import get_workspace_path, is_default_workspace
 from wtbot.config.schema import Config
 from wtbot.utils.helpers import sync_workspace_templates
 
+_TOKEN_LIMIT_HINTS = ("max_tokens", "max_completion_tokens", "output limit", "model output limit")
+
 app = typer.Typer(
     name="wtbot",
     context_settings={"help_option_names": ["-h", "--help"]},
@@ -872,7 +874,6 @@ def status():
         # "stop" and "length" both indicate the model responded successfully.
         # "error" with a max_tokens/output-limit message is also a success
         # (the model ran, it just hit the token cap).
-        _TOKEN_LIMIT_HINTS = ("max_tokens", "max_completion_tokens", "output limit", "model output limit")
         err_text = (resp.content or "").lower()
         is_token_limit_err = resp.finish_reason == "error" and any(h in err_text for h in _TOKEN_LIMIT_HINTS)
 

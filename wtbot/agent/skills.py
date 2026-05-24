@@ -265,10 +265,12 @@ class SkillsLoader:
         """Get skills marked as always=true that meet requirements."""
         result = []
         for s in self.list_skills(filter_unavailable=True):
-            meta = self.get_skill_metadata(s["name"]) or {}
-            skill_meta = self._parse_wtbot_metadata(meta.get("metadata", ""))
-            if skill_meta.get("always") or meta.get("always"):
-                result.append(s["name"])
+            name = s["name"]
+            wtbot_meta = self._get_skill_meta(name)
+            if wtbot_meta.get("always"):
+                result.append(name)
+            elif (self.get_skill_metadata(name) or {}).get("always"):
+                result.append(name)
         return result
 
     def get_skill_metadata(self, name: str) -> dict | None:

@@ -101,7 +101,7 @@ class ExecTool(Tool):
         if guard_error:
             return guard_error
 
-        effective_timeout = min(timeout or self.timeout, self._MAX_TIMEOUT)
+        effective_timeout = min(timeout if timeout is not None else self.timeout, self._MAX_TIMEOUT)
 
         env = os.environ.copy()
         if self.path_append:

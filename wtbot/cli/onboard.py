@@ -26,6 +26,8 @@ from wtbot.config.schema import Config
 
 console = Console()
 
+_SIMPLE_TYPES: dict[type, str] = {bool: "bool", int: "int", float: "float"}
+
 
 @dataclass
 class OnboardResult:
@@ -169,8 +171,6 @@ def _get_field_type_info(field_info) -> FieldTypeInfo:
             annotation = non_none_args[0]
             origin = get_origin(annotation)
             args = get_args(annotation)
-
-    _SIMPLE_TYPES: dict[type, str] = {bool: "bool", int: "int", float: "float"}
 
     if origin is list or (hasattr(origin, "__name__") and origin.__name__ == "List"):
         return FieldTypeInfo("list", args[0] if args else str)

@@ -157,12 +157,17 @@ class AgentLoop:
 
         self._running = False
         self._mcp_servers = mcp_servers or {}
-        self._mcp_stack: AsyncExitStack | None = None
-        self._mcp_connected = False
+        # Per-server stacks: each server gets its own AsyncExitStack so one
+        # server's failure/cleanup doesn't affect others.
+        self._mcp_stacks: dict[str, AsyncExitStack] = {}
+        self._mcp_connected_servers: set[str] = set()
         self._mcp_lock = asyncio.Lock()  # F7: replace boolean flag with proper lock
         self._mcp_retry_after: float = 0.0  # earliest monotonic time to retry MCP connection
         self._mcp_config_mtime: float = 0.0  # last-seen config mtime for auto-reload
         self._mcp_check_counter: int = 0  # throttle config checks in run() loop
+        # F38: tracked background reconnect task so the idle tick doesn't stack
+        # multiple reconnect attempts.
+        self._mcp_reconnect_task: asyncio.Task | None = None
         self._active_tasks: dict[str, list[asyncio.Task]] = {}  # session_key -> tasks
         self._background_tasks: set[asyncio.Task] = set()  # F8: set for safe discard
         # F36: tracked separately so run() can fire MCP connect in background
@@ -213,14 +218,20 @@ class AgentLoop:
                 CronTool(self.cron_service, default_timezone=self.context.timezone or "UTC")
             )
 
+    @property
+    def _mcp_connected(self) -> bool:
+        """True if at least one MCP server is connected."""
+        return len(self._mcp_connected_servers) > 0
+
     def _cleanup_failed_mcp(self) -> None:
-        """Remove partially-registered MCP tools and tear down the stack."""
+        """Remove partially-registered MCP tools and tear down all stacks."""
         for n in list(self.tools.tool_names):
             if n.startswith("mcp_"):
                 self.tools.unregister(n)
-        if self._mcp_stack is not None:
-            self._close_mcp_stack_bg(self._mcp_stack)
-            self._mcp_stack = None
+        for stack in self._mcp_stacks.values():
+            self._close_mcp_stack_bg(stack)
+        self._mcp_stacks.clear()
+        self._mcp_connected_servers.clear()
 
     async def _connect_mcp(self, *, called_from_run: bool = False) -> None:
         """Connect to configured MCP servers (one-time, lazy). Uses asyncio.Lock (F7).
@@ -230,13 +241,16 @@ class AgentLoop:
         The ``called_from_run`` flag is True only for the initial boot attempt
         inside ``run()``; those always run without backoff.
         """
-        if self._mcp_connected or not self._mcp_servers:
+        # Skip if all configured servers are already connected.
+        if self._mcp_connected_servers >= set(self._mcp_servers.keys()):
+            return
+        if not self._mcp_servers:
             return
         # Backoff: skip if we failed recently (unless this is the boot call).
         if not called_from_run and time.monotonic() < self._mcp_retry_after:
             return
         async with self._mcp_lock:
-            if self._mcp_connected:
+            if self._mcp_connected_servers >= set(self._mcp_servers.keys()):
                 return
             # Re-check backoff inside the lock (another task may have failed
             # while we were waiting for the lock).
@@ -244,22 +258,34 @@ class AgentLoop:
                 return
             from wtbot.agent.tools.mcp import connect_mcp_servers
             try:
-                self._mcp_stack = AsyncExitStack()
-                await self._mcp_stack.__aenter__()
-                await asyncio.wait_for(
-                    connect_mcp_servers(self._mcp_servers, self.tools, self._mcp_stack),
-                    timeout=10.0,
+                result = await connect_mcp_servers(
+                    self._mcp_servers, self.tools,
+                    on_tool_trip=self._on_mcp_tool_trip,
                 )
-                self._mcp_connected = True
-                self._mcp_retry_after = 0.0
-            except asyncio.TimeoutError:
-                logger.error("MCP server connection timed out after 10 s")
-                self._cleanup_failed_mcp()
-                self._mcp_retry_after = time.monotonic() + 30.0
+                self._mcp_stacks.update(result.stacks)
+                self._mcp_connected_servers.update(result.connected_servers)
+                if result.connected_servers:
+                    self._mcp_retry_after = 0.0
+                else:
+                    # All servers failed
+                    self._mcp_retry_after = time.monotonic() + 30.0
             except BaseException as e:
                 logger.error("Failed to connect MCP servers (will retry in 30 s): {}", e)
                 self._cleanup_failed_mcp()
                 self._mcp_retry_after = time.monotonic() + 30.0
+
+    def _on_mcp_tool_trip(self, server_name: str) -> None:
+        """Called when an MCP tool's circuit breaker trips (F38).
+
+        Marks the specific server as disconnected and clears the backoff timer
+        so the next idle-tick retry fires immediately instead of waiting 30 s.
+        """
+        logger.warning(
+            "MCP server '{}' circuit breaker tripped — scheduling reconnection",
+            server_name,
+        )
+        self._mcp_connected_servers.discard(server_name)
+        self._mcp_retry_after = 0.0  # allow immediate retry on next idle tick
 
     def _set_tool_context(self, channel: str, chat_id: str, message_id: str | None = None) -> None:
         """Update context for all tools that need routing info (F30: typed dispatch)."""
@@ -534,6 +560,27 @@ class AgentLoop:
                         self._auto_reload_task.add_done_callback(
                             self._background_tasks.discard
                         )
+                    # F38: if any MCP server is disconnected (startup failure
+                    # or circuit breaker trip) and backoff expired, schedule a
+                    # background reconnect.  Without this, the bus-based path
+                    # (Telegram/Discord) stays disconnected forever after a
+                    # single startup failure.
+                    if (
+                        self._mcp_servers
+                        and self._mcp_connected_servers < set(self._mcp_servers.keys())
+                        and time.monotonic() >= self._mcp_retry_after
+                        and (
+                            self._mcp_reconnect_task is None
+                            or self._mcp_reconnect_task.done()
+                        )
+                    ):
+                        self._mcp_reconnect_task = asyncio.create_task(
+                            self._safe_reconnect_mcp()
+                        )
+                        self._background_tasks.add(self._mcp_reconnect_task)
+                        self._mcp_reconnect_task.add_done_callback(
+                            self._background_tasks.discard
+                        )
                 continue
             except asyncio.CancelledError:
                 # Preserve real task cancellation so shutdown can complete cleanly.
@@ -666,7 +713,10 @@ class AgentLoop:
                 pass
 
         task = asyncio.create_task(_do_close())
-        task.add_done_callback(lambda _t: None)  # suppress "exception not retrieved"
+        # Track in _background_tasks so close_mcp() awaits/cancels it on
+        # shutdown — previously untracked, which could leak subprocesses.
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
 
     async def close_mcp(self) -> None:
         """Drain pending background archives, then close MCP connections."""
@@ -689,6 +739,14 @@ class AgentLoop:
             except BaseException:
                 pass
         self._auto_reload_task = None
+        # F38: cancel in-flight reconnect task.
+        if self._mcp_reconnect_task and not self._mcp_reconnect_task.done():
+            self._mcp_reconnect_task.cancel()
+            try:
+                await asyncio.wait_for(self._mcp_reconnect_task, timeout=1.0)
+            except BaseException:
+                pass
+        self._mcp_reconnect_task = None
         if self._background_tasks:
             # F37: cap the drain at 5 s so a stuck reload (e.g., anyio
             # cancel-scope teardown on Windows) never delays shutdown
@@ -712,29 +770,30 @@ class AgentLoop:
             except BaseException:
                 pass
             self._background_tasks.clear()
-        if self._mcp_stack:
+        for stack in self._mcp_stacks.values():
             try:
-                await asyncio.wait_for(self._mcp_stack.aclose(), timeout=8.0)
+                await asyncio.wait_for(stack.aclose(), timeout=8.0)
             except BaseException:
                 pass
-            self._mcp_stack = None
+        self._mcp_stacks.clear()
 
     async def reload_mcp(self, mcp_servers: dict | None = None) -> dict:
         """Disconnect current MCP servers and reconnect with updated config.
 
-        Old stack is closed fire-and-forget so it never blocks.
-        New connection has a 10 s timeout.  Resets the backoff timer so
-        subsequent requests don't skip connection attempts.
+        Old stacks are closed fire-and-forget so they never block.
+        Each server connects with its own 10 s timeout.  Resets the backoff
+        timer so subsequent requests don't skip connection attempts.
         """
         async with self._mcp_lock:
             old_tools = [n for n in self.tools.tool_names if n.startswith("mcp_")]
             for name in old_tools:
                 self.tools.unregister(name)
 
-            # Fire-and-forget: close old stack in background, never block.
-            self._close_mcp_stack_bg(self._mcp_stack)
-            self._mcp_stack = None
-            self._mcp_connected = False
+            # Fire-and-forget: close old stacks in background, never block.
+            for stack in self._mcp_stacks.values():
+                self._close_mcp_stack_bg(stack)
+            self._mcp_stacks.clear()
+            self._mcp_connected_servers.clear()
             self._mcp_retry_after = 0.0  # reset backoff — explicit reload
 
             if mcp_servers is not None:
@@ -749,23 +808,16 @@ class AgentLoop:
             from wtbot.agent.tools.mcp import connect_mcp_servers
 
             try:
-                self._mcp_stack = AsyncExitStack()
-                await self._mcp_stack.__aenter__()
-                await asyncio.wait_for(
-                    connect_mcp_servers(self._mcp_servers, self.tools, self._mcp_stack),
-                    timeout=10.0,
+                result = await connect_mcp_servers(
+                    self._mcp_servers, self.tools,
+                    on_tool_trip=self._on_mcp_tool_trip,
                 )
-                self._mcp_connected = True
-                self._mcp_retry_after = 0.0
-            except asyncio.TimeoutError:
-                logger.error("MCP reconnection timed out after 10 s")
-                self._cleanup_failed_mcp()
-                self._mcp_retry_after = time.monotonic() + 30.0
-                return {
-                    "status": "error",
-                    "error": "Connection timed out (10 s)",
-                    "tools_removed": len(old_tools),
-                }
+                self._mcp_stacks.update(result.stacks)
+                self._mcp_connected_servers.update(result.connected_servers)
+                if not result.connected_servers:
+                    self._mcp_retry_after = time.monotonic() + 30.0
+                else:
+                    self._mcp_retry_after = 0.0
             except BaseException as e:
                 logger.error("Failed to reconnect MCP servers: {}", e)
                 self._cleanup_failed_mcp()
@@ -805,7 +857,7 @@ class AgentLoop:
                 "name": name,
                 "transport": transport,
                 "endpoint": cfg.command or cfg.url or "",
-                "connected": self._mcp_connected and len(tools) > 0,
+                "connected": name in self._mcp_connected_servers,
                 "tools_count": len(tools),
                 "tools": tools,
             })
@@ -880,6 +932,29 @@ class AgentLoop:
             await self._maybe_auto_reload_mcp()
         except BaseException as exc:
             logger.debug("MCP auto-reload check failed", exc_info=True)
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                raise
+
+    async def _safe_reconnect_mcp(self) -> None:
+        """F38: background-safe MCP reconnection after circuit breaker trip or startup failure.
+
+        Performs a full reload (disconnect + reconnect) so that stale sessions
+        and tripped circuit breakers are replaced with fresh ones.  Never
+        raises — any exception is swallowed so the run() loop stays alive.
+        """
+        try:
+            logger.info("MCP reconnect: attempting reconnection...")
+            result = await self.reload_mcp()
+            if result["status"] == "ok":
+                logger.info(
+                    "MCP reconnect successful: {} tools registered from {}",
+                    result["tools_registered"],
+                    ", ".join(result.get("servers", [])) or "(none)",
+                )
+            else:
+                logger.warning("MCP reconnect failed: {}", result.get("error", "unknown"))
+        except BaseException as exc:
+            logger.debug("MCP reconnect attempt failed", exc_info=True)
             if isinstance(exc, (KeyboardInterrupt, SystemExit)):
                 raise
 
@@ -970,7 +1045,7 @@ class AgentLoop:
                 message_id=msg.metadata.get("message_id"),
             )
             save_msgs = [messages[-1]] + turn_new
-            self._save_turn(session, save_msgs, 0)
+            self._save_turn(session, save_msgs)
             await self.sessions.async_save(session)
             # F18: consolidate only as background task (not also synchronously)
             return OutboundMessage(channel=channel, chat_id=chat_id,
@@ -1027,7 +1102,7 @@ class AgentLoop:
         # instead of positional skip avoids data loss when auto-continuation
         # compaction shortens the message list.
         save_msgs = [initial_messages[-1]] + turn_new
-        self._save_turn(session, save_msgs, 0)
+        self._save_turn(session, save_msgs)
         await self.sessions.async_save(session)
         # F18: single consolidation path (background only, avoids redundant sync+async)
 
@@ -1092,9 +1167,9 @@ class AgentLoop:
 
         return filtered
 
-    def _save_turn(self, session: Session, messages: list[dict], skip: int) -> None:
+    def _save_turn(self, session: Session, messages: list[dict]) -> None:
         """Save new-turn messages into session, truncating large tool results."""
-        for m in messages[skip:]:
+        for m in messages:
             entry = dict(m)
             role, content = entry.get("role"), entry.get("content")
             if role == "assistant" and not content and not entry.get("tool_calls"):
