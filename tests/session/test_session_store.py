@@ -317,3 +317,95 @@ def test_invalid_runtime_checkpoint_is_discarded(tmp_path) -> None:
 
     assert "runtime_checkpoint" not in restored.metadata
     assert not checkpoint_path.exists()
+
+
+# ---------------------------------------------------------------------------
+# async_save
+# ---------------------------------------------------------------------------
+
+
+async def test_async_save_writes_the_same_bytes_as_save(tmp_path) -> None:
+    """Moving the write off the event loop must not change the file."""
+    manager = SessionManager(workspace=tmp_path)
+    session = manager.get_or_create("websocket:chat")
+    session.add_message("user", "hello")
+    session.add_message("assistant", "hi there")
+    session.metadata["custom"] = {"nested": [1, 2, 3]}
+
+    path = manager._get_session_path(session.key)
+    manager.save(session)
+    sync_text = path.read_text(encoding="utf-8")
+
+    path.unlink()
+    await manager.async_save(session)
+    async_text = path.read_text(encoding="utf-8")
+
+    assert async_text == sync_text
+
+
+async def test_async_save_snapshots_before_leaving_the_event_loop(tmp_path) -> None:
+    """A message appended while the write is in flight must not corrupt it.
+
+    The serialized snapshot is taken on the event loop, so a coroutine that
+    appends during the write lands in the next save, never half-way into this
+    one.
+    """
+    import asyncio
+
+    manager = SessionManager(workspace=tmp_path)
+    session = manager.get_or_create("websocket:chat")
+    for index in range(50):
+        session.add_message("user", f"message {index}")
+
+    original_write = manager._jsonl_store.write_rendered
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    def slow_write(key: str, payload: str, *, fsync: bool = False) -> None:
+        loop.call_soon_threadsafe(started.set)
+        # Block in the worker thread while the event loop keeps running.
+        asyncio.run_coroutine_threadsafe(release.wait(), loop).result(timeout=5)
+        original_write(key, payload, fsync=fsync)
+
+    loop = asyncio.get_running_loop()
+    manager._jsonl_store.write_rendered = slow_write
+
+    save_task = asyncio.create_task(manager.async_save(session))
+    await asyncio.wait_for(started.wait(), timeout=5)
+
+    # Mutate the live session while the write is still in the worker thread.
+    session.add_message("user", "appended mid-write")
+    release.set()
+    await asyncio.wait_for(save_task, timeout=5)
+
+    lines = manager._get_session_path(session.key).read_text(encoding="utf-8").splitlines()
+    contents = [json.loads(line).get("content") for line in lines[1:]]
+    assert "appended mid-write" not in contents
+    assert len(contents) == 50
+
+
+async def test_async_save_respects_a_non_persisting_session(tmp_path) -> None:
+    from nanobot.session.manager import SessionPolicy
+
+    manager = SessionManager(workspace=tmp_path)
+    session = manager.get_or_create("websocket:chat")
+    session.policy = SessionPolicy(persist=False)
+    session.add_message("user", "ephemeral")
+
+    await manager.async_save(session)
+
+    assert not manager._get_session_path(session.key).exists()
+
+
+async def test_async_save_falls_back_to_sync_for_custom_stores(tmp_path) -> None:
+    """A third-party store must not be handed a live session off-thread."""
+    store = MagicMock(spec=SessionStore)
+    store.load.return_value = None
+    manager = SessionManager(workspace=tmp_path, store=store)
+    session = manager.get_or_create("websocket:chat")
+    session.add_message("user", "hello")
+
+    await manager.async_save(session)
+
+    store.save.assert_called_once()
+    assert store.save.call_args.args[0] is session

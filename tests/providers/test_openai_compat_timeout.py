@@ -17,10 +17,18 @@ async def test_openai_compat_provider_defers_sdk_client_until_first_use() -> Non
 
     kwargs = mock_async_openai.call_args.kwargs
     _assert_openai_compat_timeout(kwargs["timeout"])
-    # Cloud endpoints pass http_client=None so the SDK creates its own
-    # DefaultAsyncHttpxClient, which already handles proxy env vars,
-    # connection limits, and redirects correctly.
-    assert kwargs["http_client"] is None
+    # Cloud endpoints get an explicitly built client so the pool can outlive
+    # the pauses between turns. It must keep the SDK default behaviour for
+    # proxy environment variables and redirects, and still fail fast on
+    # connect.
+    http_client = kwargs["http_client"]
+    assert http_client is not None
+    assert http_client.trust_env is True
+    assert http_client.follow_redirects is True
+    assert http_client.timeout.connect == 5.0
+    assert http_client.timeout.read == 120.0
+    pool = http_client._transport._pool
+    assert pool._keepalive_expiry == 300.0
 
 
 async def test_openai_compat_provider_sets_timeout_on_local_http_client() -> None:

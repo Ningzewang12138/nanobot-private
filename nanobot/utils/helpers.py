@@ -10,6 +10,7 @@ import shutil
 import stat
 import time
 import uuid
+from collections import OrderedDict
 from contextlib import suppress
 from datetime import datetime
 from functools import lru_cache
@@ -100,6 +101,13 @@ def sanitize_surrogates_deep(value: Any) -> Any:
             else cast(Any, value)
         )
     return value
+
+
+# Per-message token counts, keyed by the message's extracted text. Bounded so a
+# long-lived gateway cannot grow it without limit; the working set is one
+# conversation's history.
+_MESSAGE_TOKEN_CACHE: "OrderedDict[tuple[str, ...], int]" = OrderedDict()
+_MESSAGE_TOKEN_CACHE_MAX = 4096
 
 
 @lru_cache(maxsize=1)
@@ -621,7 +629,7 @@ def split_message(content: str, max_len: int = 2000) -> list[str]:
 
     Args:
         content: The text content to split.
-        max_len: Maximum length per chunk (default 2000 for Discord compatibility).
+        max_len: Maximum length per chunk (default 2000).
 
     Returns:
         List of message chunks, each within max_len.
@@ -671,6 +679,61 @@ def build_assistant_message(
     return msg
 
 
+def _message_text_parts(msg: dict[str, Any]) -> tuple[str, ...]:
+    """Extract every field of one message that a provider actually sends."""
+    parts: list[str] = []
+    content = msg.get("content")
+    if isinstance(content, str):
+        parts.append(content)
+    elif isinstance(content, list):
+        for raw_part in cast(list[object], content):
+            part = cast(dict[str, Any], raw_part) if isinstance(raw_part, dict) else None
+            if part is not None and part.get("type") == "text":
+                text = part.get("text", "")
+                if isinstance(text, str) and text:
+                    parts.append(text)
+
+    tc = msg.get("tool_calls")
+    if tc:
+        parts.append(json.dumps(tc, ensure_ascii=False))
+
+    rc = msg.get("reasoning_content")
+    if isinstance(rc, str) and rc:
+        parts.append(rc)
+
+    for key in ("name", "tool_call_id"):
+        value = msg.get(key)
+        if isinstance(value, str) and value:
+            parts.append(value)
+    return tuple(parts)
+
+
+def _cached_message_tokens(enc: Any, parts: tuple[str, ...]) -> int:
+    """Token count for one message, reused across turns while it is unchanged.
+
+    A conversation is re-estimated many times per turn and grows by only a
+    message or two between estimates, so re-tokenizing the whole history each
+    time dominated the cost. Keying on the extracted text means an edited or
+    compacted message misses the cache and is recounted.
+
+    Counting messages separately instead of as one joined string can differ by
+    a fraction of a percent where byte-pair merges would have crossed a message
+    boundary, which is far inside the four-tokens-per-message framing
+    allowance added by the caller.
+    """
+    if not parts:
+        return 0
+    cached = _MESSAGE_TOKEN_CACHE.get(parts)
+    if cached is not None:
+        _MESSAGE_TOKEN_CACHE.move_to_end(parts)
+        return cached
+    tokens = len(enc.encode("\n".join(parts)))
+    _MESSAGE_TOKEN_CACHE[parts] = tokens
+    if len(_MESSAGE_TOKEN_CACHE) > _MESSAGE_TOKEN_CACHE_MAX:
+        _MESSAGE_TOKEN_CACHE.popitem(last=False)
+    return tokens
+
+
 def _estimate_prompt_tokens_with_source(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]] | None = None,
@@ -680,42 +743,18 @@ def _estimate_prompt_tokens_with_source(
     Counts all fields that providers send to the LLM: content, tool_calls,
     reasoning_content, tool_call_id, name, plus per-message framing overhead.
     """
-    parts: list[str] = []
-    for msg in messages:
-        content = msg.get("content")
-        if isinstance(content, str):
-            parts.append(content)
-        elif isinstance(content, list):
-            for raw_part in cast(list[object], content):
-                part = cast(dict[str, Any], raw_part) if isinstance(raw_part, dict) else None
-                if part is not None and part.get("type") == "text":
-                    text = part.get("text", "")
-                    if isinstance(text, str) and text:
-                        parts.append(text)
-
-        tc = msg.get("tool_calls")
-        if tc:
-            parts.append(json.dumps(tc, ensure_ascii=False))
-
-        rc = msg.get("reasoning_content")
-        if isinstance(rc, str) and rc:
-            parts.append(rc)
-
-        for key in ("name", "tool_call_id"):
-            value = msg.get(key)
-            if isinstance(value, str) and value:
-                parts.append(value)
-
-    message_payload = "\n".join(parts)
+    message_parts = [_message_text_parts(msg) for msg in messages]
+    parts: list[str] = [part for message in message_parts for part in message]
     per_message_overhead = len(messages) * 4
     try:
         enc = _get_token_encoding()
         tool_tokens = (
             _estimate_tools_tokens(enc, tools, leading_separator=bool(parts)) if tools else 0
         )
-        message_tokens = len(enc.encode(message_payload)) if message_payload else 0
+        message_tokens = sum(_cached_message_tokens(enc, parts) for parts in message_parts)
         return message_tokens + tool_tokens + per_message_overhead, "tiktoken"
     except Exception:
+        message_payload = "\n".join(parts)
         tool_payload = (
             ("\n" if message_payload else "") + json.dumps(tools, ensure_ascii=False)
             if tools

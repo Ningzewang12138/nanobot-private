@@ -1959,3 +1959,300 @@ def test_long_server_name_tools_are_matched_by_server_name() -> None:
     assert removed == 1
     assert wrapper.name not in registry.tool_names
     assert other_wrapper.name in registry.tool_names
+
+
+# ---------------------------------------------------------------------------
+# Circuit breaker
+# ---------------------------------------------------------------------------
+
+
+class _DeadSession:
+    """A session whose calls never answer, like a server that went away."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def call_tool(self, _name: str, arguments: dict) -> object:
+        self.calls += 1
+        await asyncio.sleep(3600)
+
+
+class _FlakySession:
+    """Fails for the first ``failures`` calls, then answers normally."""
+
+    def __init__(self, failures: int) -> None:
+        self.remaining_failures = failures
+        self.calls = 0
+
+    async def call_tool(self, _name: str, arguments: dict) -> object:
+        self.calls += 1
+        if self.remaining_failures > 0:
+            self.remaining_failures -= 1
+            raise RuntimeError("server unreachable")
+        return SimpleNamespace(content=[_FakeTextContent("ok")], isError=False)
+
+
+@pytest.mark.asyncio
+async def test_circuit_breaker_trips_after_three_transport_failures() -> None:
+    """A dead server must stop costing a full timeout on every call."""
+    session = _DeadSession()
+    wrapper = _make_wrapper(session, timeout=0.01)
+
+    for _ in range(3):
+        result = await wrapper.execute()
+        assert is_tool_error_result(result)
+        assert "timed out" in result
+
+    assert session.calls == 3
+
+    blocked = await wrapper.execute()
+    assert is_tool_error_result(blocked)
+    assert "circuit breaker open" in blocked
+    # The tripped call must never reach the server.
+    assert session.calls == 3
+
+
+@pytest.mark.asyncio
+async def test_circuit_breaker_is_shared_across_one_server_connection() -> None:
+    """Three failures on any capability trip every tool of that server."""
+    breaker = mcp_mod._ServerCircuitBreaker("test")
+    dead = _DeadSession()
+
+    def build(name: str) -> MCPToolWrapper:
+        tool_def = SimpleNamespace(
+            name=name, description=name, inputSchema={"type": "object", "properties": {}}
+        )
+        return MCPToolWrapper(dead, "test", tool_def, tool_timeout=0.01, breaker=breaker)
+
+    first, second = build("alpha"), build("beta")
+
+    for _ in range(3):
+        assert is_tool_error_result(await first.execute())
+
+    # 'beta' never failed itself, but its server is known dead.
+    blocked = await second.execute()
+    assert "circuit breaker open" in blocked
+    assert dead.calls == 3
+
+
+@pytest.mark.asyncio
+async def test_circuit_breaker_resets_after_a_successful_call() -> None:
+    """Intermittent failures must not accumulate into a trip."""
+    session = _FlakySession(failures=2)
+    wrapper = _make_wrapper(session, timeout=5)
+
+    assert is_tool_error_result(await wrapper.execute())
+    assert is_tool_error_result(await wrapper.execute())
+    assert await wrapper.execute() == "ok"
+
+    # Counter cleared: two more failures still must not trip it.
+    session.remaining_failures = 2
+    assert is_tool_error_result(await wrapper.execute())
+    assert is_tool_error_result(await wrapper.execute())
+    assert await wrapper.execute() == "ok"
+
+
+@pytest.mark.asyncio
+async def test_tool_level_error_does_not_count_as_a_transport_failure() -> None:
+    """A server answering with isError is healthy and must not trip."""
+
+    class _ToolErrorSession:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def call_tool(self, _name: str, arguments: dict) -> object:
+            self.calls += 1
+            return SimpleNamespace(content=[_FakeTextContent("bad input")], isError=True)
+
+    session = _ToolErrorSession()
+    wrapper = _make_wrapper(session, timeout=5)
+
+    for _ in range(5):
+        result = await wrapper.execute()
+        assert is_tool_error_result(result)
+
+    assert session.calls == 5  # every call still reached the server
+
+
+@pytest.mark.asyncio
+async def test_circuit_breaker_half_open_probe_recovers(monkeypatch) -> None:
+    """After the cooldown, one probe is allowed and a healthy server closes it."""
+    session = _FlakySession(failures=3)
+    wrapper = _make_wrapper(session, timeout=5)
+
+    for _ in range(3):
+        assert is_tool_error_result(await wrapper.execute())
+    assert wrapper._breaker.tripped
+
+    assert "circuit breaker open" in await wrapper.execute()
+    assert session.calls == 3
+
+    # Fast-forward past the cooldown.
+    wrapper._breaker._opened_at -= mcp_mod._ServerCircuitBreaker._COOLDOWN_S + 1
+
+    assert await wrapper.execute() == "ok"
+    assert session.calls == 4
+    assert not wrapper._breaker.tripped
+
+
+@pytest.mark.asyncio
+async def test_circuit_breaker_half_open_probe_failure_rearms_cooldown() -> None:
+    """A failed probe must not reopen the floodgates."""
+    session = _DeadSession()
+    wrapper = _make_wrapper(session, timeout=0.01)
+
+    for _ in range(3):
+        await wrapper.execute()
+    assert session.calls == 3
+
+    wrapper._breaker._opened_at -= mcp_mod._ServerCircuitBreaker._COOLDOWN_S + 1
+    assert is_tool_error_result(await wrapper.execute())  # the probe
+    assert session.calls == 4
+
+    blocked = await wrapper.execute()
+    assert "circuit breaker open" in blocked
+    assert session.calls == 4  # closed again immediately
+
+
+@pytest.mark.asyncio
+async def test_reconnect_builds_wrappers_with_a_fresh_breaker(
+    fake_mcp_runtime, monkeypatch
+) -> None:
+    """A reconnect must not inherit an open breaker from the dead connection."""
+    session = SimpleNamespace(
+        initialize=_noop_async,
+        list_tools=_list_one_tool,
+        list_resources=_raise_unsupported,
+        list_prompts=_raise_unsupported,
+    )
+    fake_mcp_runtime["session"] = session
+
+    registry = ToolRegistry()
+    await connect_mcp_servers({"test": MCPServerConfig(command="fake")}, registry)
+    first = registry.get("mcp_test_demo")
+    first._breaker.record_failure()
+    first._breaker.record_failure()
+    first._breaker.record_failure()
+    assert first._breaker.tripped
+
+    registry2 = ToolRegistry()
+    await connect_mcp_servers({"test": MCPServerConfig(command="fake")}, registry2)
+    second = registry2.get("mcp_test_demo")
+    assert not second._breaker.tripped
+
+
+async def _noop_async(*_args, **_kwargs) -> None:
+    return None
+
+
+async def _list_one_tool(*_args, **_kwargs) -> object:
+    return SimpleNamespace(
+        tools=[
+            SimpleNamespace(
+                name="demo",
+                description="demo tool",
+                inputSchema={"type": "object", "properties": {}},
+            )
+        ]
+    )
+
+
+async def _raise_unsupported(*_args, **_kwargs) -> object:
+    raise RuntimeError("unsupported")
+
+
+@pytest.mark.asyncio
+async def test_servers_connect_concurrently(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Startup must cost the slowest handshake, not the sum of all of them."""
+    delay = 0.2
+    in_flight = 0
+    peak_in_flight = 0
+    sessions = {name: _make_fake_session(["demo"]) for name in ("a", "b", "c")}
+
+    class _SelectiveClientSession:
+        def __init__(self, read: object, _write: object) -> None:
+            self._session = sessions[str(read)]
+
+        async def __aenter__(self) -> object:
+            return self._session
+
+        async def __aexit__(self, exc_type, exc, tb) -> bool:
+            return False
+
+    @asynccontextmanager
+    async def _slow_stdio_client(params: object):
+        nonlocal in_flight, peak_in_flight
+        in_flight += 1
+        peak_in_flight = max(peak_in_flight, in_flight)
+        try:
+            await asyncio.sleep(delay)
+            yield str(params.command), object()
+        finally:
+            in_flight -= 1
+
+    monkeypatch.setattr(sys.modules["mcp"], "ClientSession", _SelectiveClientSession)
+    monkeypatch.setattr(sys.modules["mcp.client.stdio"], "stdio_client", _slow_stdio_client)
+
+    registry = ToolRegistry()
+    servers = {name: MCPServerConfig(command=name) for name in ("a", "b", "c")}
+
+    started = asyncio.get_running_loop().time()
+    connections = await connect_mcp_servers(servers, registry)
+    elapsed = asyncio.get_running_loop().time() - started
+
+    assert sorted(connections) == ["a", "b", "c"]
+    assert peak_in_flight == 3
+    # Sequential would need 3 * delay; allow generous slack for slow CI.
+    assert elapsed < delay * 2.5
+
+    await _close_all(connections)
+
+
+@pytest.mark.asyncio
+async def test_one_failing_server_does_not_block_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A broken server must not stop its peers from registering tools."""
+    sessions = {name: _make_fake_session(["demo"]) for name in ("good", "other")}
+
+    class _SelectiveClientSession:
+        def __init__(self, read: object, _write: object) -> None:
+            self._session = sessions[str(read)]
+
+        async def __aenter__(self) -> object:
+            return self._session
+
+        async def __aexit__(self, exc_type, exc, tb) -> bool:
+            return False
+
+    @asynccontextmanager
+    async def _partly_broken_stdio_client(params: object):
+        command = str(params.command)
+        if command == "broken":
+            raise RuntimeError("cannot launch server")
+        yield command, object()
+
+    monkeypatch.setattr(sys.modules["mcp"], "ClientSession", _SelectiveClientSession)
+    monkeypatch.setattr(
+        sys.modules["mcp.client.stdio"], "stdio_client", _partly_broken_stdio_client
+    )
+
+    registry = ToolRegistry()
+    connections = await connect_mcp_servers(
+        {
+            "good": MCPServerConfig(command="good"),
+            "broken": MCPServerConfig(command="broken"),
+            "other": MCPServerConfig(command="other"),
+        },
+        registry,
+    )
+
+    assert sorted(connections) == ["good", "other"]
+    assert sorted(registry.tool_names) == ["mcp_good_demo", "mcp_other_demo"]
+
+    await _close_all(connections)
+
+
+async def _close_all(connections: dict) -> None:
+    for connection in connections.values():
+        await connection.aclose()

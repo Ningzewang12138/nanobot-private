@@ -1165,7 +1165,7 @@ class Consolidator:
             if summary:
                 last_summary = summary
             session.last_archived = end_idx
-            self.sessions.save(session)
+            await self.sessions.async_save(session)
 
             # Persist the last summary to session metadata so it can be injected
             # into the runtime context on the next prepare_session() call, aligning
@@ -1219,7 +1219,7 @@ class Consolidator:
             # A turn can append while the provider call is in flight. Advance only
             # through the captured batch so new messages remain eligible next time.
             session.last_archived = archive_end
-            self.sessions.save(session)
+            await self.sessions.async_save(session)
 
             visible = session.get_history(
                 max_messages=MIN_COMPACTED_REPLAY_MESSAGES,

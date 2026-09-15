@@ -114,7 +114,7 @@ async def test_dispatch_cancellation_restores_checkpoint():
     )
     assert checkpoint_key not in session.metadata, \
         "Checkpoint metadata should be cleared after restore"
-    assert loop.sessions.save.called, \
+    assert loop.sessions.save.called or loop.sessions.async_save.called, \
         "Session should be persisted so the restored state survives process restart"
 
 

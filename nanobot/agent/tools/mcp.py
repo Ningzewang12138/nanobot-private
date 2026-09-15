@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import time
 import urllib.parse
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from contextlib import AsyncExitStack, suppress
@@ -501,6 +502,94 @@ def _normalize_schema_for_openai(schema: Any) -> dict[str, Any]:
     return _normalize_nullable_schema(_rewrite_local_schema_refs(schema_mapping))
 
 
+class _ServerCircuitBreaker:
+    """Short-circuit calls to an MCP server that has stopped answering.
+
+    Every capability wrapper bound to one server shares a breaker, so a server
+    that goes away trips once for the whole server instead of once per tool.
+    Without this, each call to a dead server costs a full ``tool_timeout``
+    (30s by default), and a model that retries a few tools can stall a turn
+    for minutes.
+
+    Only transport-level failures count. A server that answers with a
+    tool-level error is healthy, so ``isError`` results close the breaker like
+    any other successful round trip.
+
+    After tripping, the breaker rejects instantly for ``_COOLDOWN_S`` and then
+    lets a single probe through (half-open). A successful probe closes it; a
+    failed probe re-arms the cooldown. That keeps recovery automatic even when
+    nothing triggers an explicit reconnect.
+    """
+
+    _TRIP_THRESHOLD = 3
+    _COOLDOWN_S = 60.0
+
+    def __init__(self, server_name: str) -> None:
+        self._server_name = server_name
+        self._consecutive_failures = 0
+        self._opened_at: float | None = None
+        self._probing = False
+
+    @property
+    def tripped(self) -> bool:
+        return self._opened_at is not None
+
+    def reset(self) -> None:
+        """Close the breaker (used when a server reconnects or is reloaded)."""
+        self._consecutive_failures = 0
+        self._opened_at = None
+        self._probing = False
+
+    def rejection_reason(self) -> str | None:
+        """Return why a call must be rejected now, or ``None`` to let it through."""
+        if self._opened_at is None:
+            return None
+        elapsed = time.monotonic() - self._opened_at
+        if elapsed >= self._COOLDOWN_S and not self._probing:
+            # Half-open: let exactly one call through to test the server.
+            self._probing = True
+            logger.info(
+                "MCP server '{}' circuit breaker probing after {:.0f}s cooldown",
+                self._server_name,
+                elapsed,
+            )
+            return None
+        return (
+            f"(MCP server '{self._server_name}' is unreachable: circuit breaker open "
+            f"after {self._consecutive_failures} consecutive failures. "
+            f"Retrying automatically in {max(0.0, self._COOLDOWN_S - elapsed):.0f}s — "
+            f"use another approach in the meantime.)"
+        )
+
+    def record_success(self) -> None:
+        if self._opened_at is not None:
+            logger.info("MCP server '{}' circuit breaker closed after a successful call", self._server_name)
+        self.reset()
+
+    def record_failure(self) -> None:
+        if self._probing:
+            # The half-open probe failed: re-arm the cooldown without
+            # inflating the failure count any further.
+            self._probing = False
+            self._opened_at = time.monotonic()
+            logger.warning(
+                "MCP server '{}' circuit breaker probe failed; staying open for {:.0f}s",
+                self._server_name,
+                self._COOLDOWN_S,
+            )
+            return
+        self._consecutive_failures += 1
+        if self._consecutive_failures >= self._TRIP_THRESHOLD and self._opened_at is None:
+            self._opened_at = time.monotonic()
+            logger.warning(
+                "MCP server '{}' circuit breaker tripped after {} consecutive failures; "
+                "calls fail fast for {:.0f}s",
+                self._server_name,
+                self._consecutive_failures,
+                self._COOLDOWN_S,
+            )
+
+
 class _MCPWrapperBase(Tool):
     """Common reconnect handling for wrappers bound to one MCP server session."""
 
@@ -509,10 +598,31 @@ class _MCPWrapperBase(Tool):
     _server_name: str
     _name: str
 
-    def _set_mcp_connection(self, session: ClientSession, server_name: str) -> None:
+    def _set_mcp_connection(
+        self,
+        session: ClientSession,
+        server_name: str,
+        breaker: _ServerCircuitBreaker | None = None,
+    ) -> None:
         self._session = session
         self._server_name = server_name
         self._reconnect: _ReconnectCallback | None = None
+        # One breaker per connection, shared by every capability of that server,
+        # so a dead server trips once instead of once per tool. A wrapper built
+        # outside a connection (tests, ad-hoc use) gets its own.
+        self._breaker = breaker if breaker is not None else _ServerCircuitBreaker(server_name)
+
+    def _circuit_rejection(self) -> str | None:
+        """Return an error payload when the server's breaker is open."""
+        return self._breaker.rejection_reason()
+
+    def _record_transport_failure(self) -> None:
+        """Count one failure that indicates the server itself is unreachable."""
+        self._breaker.record_failure()
+
+    def _record_transport_success(self) -> None:
+        """Clear the breaker after any completed round trip with the server."""
+        self._breaker.record_success()
 
     def set_reconnect_handler(self, reconnect: _ReconnectCallback) -> None:
         self._reconnect = reconnect
@@ -603,8 +713,9 @@ class MCPToolWrapper(_MCPWrapperBase):
         server_name: str,
         tool_def: MCPToolDefinition,
         tool_timeout: int = 30,
+        breaker: _ServerCircuitBreaker | None = None,
     ):
-        self._set_mcp_connection(session, server_name)
+        self._set_mcp_connection(session, server_name, breaker)
         self._original_name = tool_def.name
         self._name = _sanitize_mcp_tool_name(f"mcp_{server_name}_{tool_def.name}")
         self._description = tool_def.description or tool_def.name
@@ -625,6 +736,9 @@ class MCPToolWrapper(_MCPWrapperBase):
         return self._parameters
 
     async def execute(self, **kwargs: Any) -> str:
+        rejection = self._circuit_rejection()
+        if rejection is not None:
+            return ToolResult.error(rejection)
         retried_transient = False
         refreshed_session = False
         while True:
@@ -637,6 +751,7 @@ class MCPToolWrapper(_MCPWrapperBase):
                 logger.warning(
                     "MCP tool '{}' timed out after {}s", self._name, self._tool_timeout
                 )
+                self._record_transport_failure()
                 return ToolResult.error(
                     f"(MCP tool call timed out after {self._tool_timeout}s)"
                 )
@@ -646,6 +761,7 @@ class MCPToolWrapper(_MCPWrapperBase):
                 if task_is_cancelling():
                     raise
                 logger.warning("MCP tool '{}' was cancelled by server/SDK", self._name)
+                self._record_transport_failure()
                 return ToolResult.error("(MCP tool call was cancelled)")
             except Exception as exc:
                 if await self._refresh_session_after_termination(
@@ -671,6 +787,7 @@ class MCPToolWrapper(_MCPWrapperBase):
                         self._name,
                         type(exc).__name__,
                     )
+                    self._record_transport_failure()
                     return ToolResult.error(
                         f"(MCP tool call failed after retry: {type(exc).__name__})"
                     )
@@ -680,10 +797,14 @@ class MCPToolWrapper(_MCPWrapperBase):
                     type(exc).__name__,
                     exc,
                 )
+                self._record_transport_failure()
                 return ToolResult.error(
                     f"(MCP tool call failed: {type(exc).__name__})"
                 )
             else:
+                # The server answered, so it is reachable even when the tool
+                # itself reports an error.
+                self._record_transport_success()
                 # Success — extract text and persist any image content as artifacts.
                 try:
                     rendered = self._render_call_result(result.content, kwargs)
@@ -765,8 +886,9 @@ class MCPResourceWrapper(_MCPWrapperBase):
         server_name: str,
         resource_def: Resource,
         resource_timeout: int = 30,
+        breaker: _ServerCircuitBreaker | None = None,
     ):
-        self._set_mcp_connection(session, server_name)
+        self._set_mcp_connection(session, server_name, breaker)
         self._uri = resource_def.uri
         self._name = _sanitize_mcp_tool_name(f"mcp_{server_name}_resource_{resource_def.name}")
         desc = resource_def.description or resource_def.name
@@ -797,6 +919,9 @@ class MCPResourceWrapper(_MCPWrapperBase):
     async def execute(self, **kwargs: Any) -> str:
         from mcp import types
 
+        rejection = self._circuit_rejection()
+        if rejection is not None:
+            return rejection
         retried_transient = False
         refreshed_session = False
         while True:
@@ -809,11 +934,13 @@ class MCPResourceWrapper(_MCPWrapperBase):
                 logger.warning(
                     "MCP resource '{}' timed out after {}s", self._name, self._resource_timeout
                 )
+                self._record_transport_failure()
                 return f"(MCP resource read timed out after {self._resource_timeout}s)"
             except asyncio.CancelledError:
                 if task_is_cancelling():
                     raise
                 logger.warning("MCP resource '{}' was cancelled by server/SDK", self._name)
+                self._record_transport_failure()
                 return "(MCP resource read was cancelled)"
             except Exception as exc:
                 if await self._refresh_session_after_termination(
@@ -838,6 +965,7 @@ class MCPResourceWrapper(_MCPWrapperBase):
                         self._name,
                         type(exc).__name__,
                     )
+                    self._record_transport_failure()
                     return f"(MCP resource read failed after retry: {type(exc).__name__})"
                 logger.exception(
                     "MCP resource '{}' failed: {}: {}",
@@ -845,8 +973,10 @@ class MCPResourceWrapper(_MCPWrapperBase):
                     type(exc).__name__,
                     exc,
                 )
+                self._record_transport_failure()
                 return f"(MCP resource read failed: {type(exc).__name__})"
             else:
+                self._record_transport_success()
                 parts: list[str] = []
                 for block in result.contents:
                     if isinstance(block, types.TextResourceContents):
@@ -869,8 +999,9 @@ class MCPPromptWrapper(_MCPWrapperBase):
         server_name: str,
         prompt_def: Prompt,
         prompt_timeout: int = 30,
+        breaker: _ServerCircuitBreaker | None = None,
     ):
-        self._set_mcp_connection(session, server_name)
+        self._set_mcp_connection(session, server_name, breaker)
         self._prompt_name = prompt_def.name
         self._name = _sanitize_mcp_tool_name(f"mcp_{server_name}_prompt_{prompt_def.name}")
         desc = prompt_def.description or prompt_def.name
@@ -916,6 +1047,9 @@ class MCPPromptWrapper(_MCPWrapperBase):
         from mcp import types
         from mcp.shared.exceptions import McpError
 
+        rejection = self._circuit_rejection()
+        if rejection is not None:
+            return rejection
         retried_transient = False
         refreshed_session = False
         while True:
@@ -928,11 +1062,13 @@ class MCPPromptWrapper(_MCPWrapperBase):
                 logger.warning(
                     "MCP prompt '{}' timed out after {}s", self._name, self._prompt_timeout
                 )
+                self._record_transport_failure()
                 return f"(MCP prompt call timed out after {self._prompt_timeout}s)"
             except asyncio.CancelledError:
                 if task_is_cancelling():
                     raise
                 logger.warning("MCP prompt '{}' was cancelled by server/SDK", self._name)
+                self._record_transport_failure()
                 return "(MCP prompt call was cancelled)"
             except McpError as exc:
                 if await self._refresh_session_after_termination(
@@ -948,6 +1084,7 @@ class MCPPromptWrapper(_MCPWrapperBase):
                     exc.error.code,
                     exc.error.message,
                 )
+                self._record_transport_success()
                 return f"(MCP prompt call failed: {exc.error.message} [code {exc.error.code}])"
             except Exception as exc:
                 if await self._refresh_session_after_termination(
@@ -972,6 +1109,7 @@ class MCPPromptWrapper(_MCPWrapperBase):
                         self._name,
                         type(exc).__name__,
                     )
+                    self._record_transport_failure()
                     return f"(MCP prompt call failed after retry: {type(exc).__name__})"
                 logger.exception(
                     "MCP prompt '{}' failed: {}: {}",
@@ -979,8 +1117,10 @@ class MCPPromptWrapper(_MCPWrapperBase):
                     type(exc).__name__,
                     exc,
                 )
+                self._record_transport_failure()
                 return f"(MCP prompt call failed: {type(exc).__name__})"
             else:
+                self._record_transport_success()
                 parts: list[str] = []
                 for message in result.messages:
                     content = message.content
@@ -1136,6 +1276,9 @@ async def connect_mcp_servers(
             read = _filter_malformed_mcp_progress_notifications(read, name)
             session = await server_stack.enter_async_context(ClientSession(read, write))
             await session.initialize()
+            # Every capability of this connection shares one breaker. A
+            # reconnect builds fresh wrappers, so it starts closed again.
+            breaker = _ServerCircuitBreaker(name)
 
             tools = await session.list_tools()
             enabled_tools = set(cfg.enabled_tools)
@@ -1157,7 +1300,9 @@ async def connect_mcp_servers(
                         name,
                     )
                     continue
-                wrapper = MCPToolWrapper(session, name, tool_def, tool_timeout=cfg.tool_timeout)
+                wrapper = MCPToolWrapper(
+                    session, name, tool_def, tool_timeout=cfg.tool_timeout, breaker=breaker
+                )
                 registry.register(wrapper)
                 logger.debug("MCP: registered tool '{}' from server '{}'", wrapper.name, name)
                 registered_count += 1
@@ -1193,7 +1338,11 @@ async def connect_mcp_servers(
                     resources_result = await session.list_resources()
                     for resource in resources_result.resources:
                         wrapper = MCPResourceWrapper(
-                            session, name, resource, resource_timeout=cfg.tool_timeout
+                            session,
+                            name,
+                            resource,
+                            resource_timeout=cfg.tool_timeout,
+                            breaker=breaker,
                         )
                         registry.register(wrapper)
                         registered_count += 1
@@ -1211,7 +1360,11 @@ async def connect_mcp_servers(
                     prompts_result = await session.list_prompts()
                     for prompt in prompts_result.prompts:
                         wrapper = MCPPromptWrapper(
-                            session, name, prompt, prompt_timeout=cfg.tool_timeout
+                            session,
+                            name,
+                            prompt,
+                            prompt_timeout=cfg.tool_timeout,
+                            breaker=breaker,
                         )
                         registry.register(wrapper)
                         registered_count += 1
@@ -1295,18 +1448,47 @@ async def connect_mcp_servers(
         return name, connection
 
     server_stacks: dict[str, MCPConnection] = {}
-    attempted_names: list[str] = []
+    attempted_names: list[str] = list(mcp_servers)
+    # Connect every server at once. Sequential connects made startup and
+    # `/mcp reload` cost the sum of all handshakes, so one slow or unreachable
+    # server delayed every server queued behind it.
+    connect_tasks = {
+        name: asyncio.create_task(connect_single_server(name, cfg), name=f"mcp-connect:{name}")
+        for name, cfg in mcp_servers.items()
+    }
+
+    def harvest_completed_connections() -> None:
+        """Move finished connections into ``server_stacks``.
+
+        Runs on the cancellation path too: a server that finished connecting
+        before the batch was cancelled still owns a live task and exit stack,
+        so the rollback below must be able to close it.
+        """
+        for name, task in connect_tasks.items():
+            if not task.done() or task.cancelled() or task.exception() is not None:
+                continue
+            connected_name, connection = task.result()
+            if connection is not None:
+                server_stacks[connected_name] = connection
 
     try:
-        for name, cfg in mcp_servers.items():
-            attempted_names.append(name)
-            try:
-                result = await connect_single_server(name, cfg)
-            except Exception as e:
-                _log_mcp_connection_failure(name, e)
-                continue
-            if result[1] is not None:
-                server_stacks[result[0]] = result[1]
+        try:
+            await asyncio.gather(*connect_tasks.values(), return_exceptions=True)
+        except BaseException:
+            # The batch itself was cancelled. Let each child unwind its own
+            # AnyIO cancel scopes before deciding what is left to close.
+            for task in connect_tasks.values():
+                task.cancel()
+            with suppress(BaseException):
+                await asyncio.gather(*connect_tasks.values(), return_exceptions=True)
+            raise
+        finally:
+            harvest_completed_connections()
+
+        for name, task in connect_tasks.items():
+            error = task.exception()
+            if error is not None:
+                _log_mcp_connection_failure(name, error)
     except BaseException:
         # Callers can bound readiness/reload with a timeout. If cancellation
         # interrupts a later server, ownership of earlier connections has not

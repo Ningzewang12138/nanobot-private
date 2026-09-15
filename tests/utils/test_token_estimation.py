@@ -153,3 +153,112 @@ def test_estimate_prompt_tokens_recomputes_when_tool_items_change(monkeypatch) -
     after_tools = "\n" + json.dumps(tools, ensure_ascii=False)
     assert before_tools in fake_encoding.encoded
     assert after_tools in fake_encoding.encoded
+
+
+# ---------------------------------------------------------------------------
+# Per-message caching
+# ---------------------------------------------------------------------------
+
+
+def _long_conversation(turns: int) -> list[dict]:
+    messages = []
+    for index in range(turns):
+        messages.append({"role": "user", "content": f"question {index} " + "word " * 80})
+        messages.append({"role": "assistant", "content": f"answer {index} " + "token " * 80})
+    return messages
+
+
+def test_repeated_estimates_reuse_cached_message_counts(monkeypatch) -> None:
+    """A conversation is re-estimated many times per turn; encode once per message."""
+    messages = _long_conversation(10)
+    helpers._MESSAGE_TOKEN_CACHE.clear()
+
+    encoder = helpers._get_token_encoding()
+    encoded: list[str] = []
+    original = encoder.encode
+
+    def counting(text, *args, **kwargs):
+        encoded.append(text)
+        return original(text, *args, **kwargs)
+
+    monkeypatch.setattr(encoder, "encode", counting)
+
+    first = estimate_prompt_tokens(messages)
+    assert len(encoded) == len(messages)
+
+    encoded.clear()
+    second = estimate_prompt_tokens(messages)
+
+    assert second == first
+    assert encoded == []
+
+
+def test_growing_conversation_only_encodes_the_new_message(monkeypatch) -> None:
+    """The common case is one more message than last time."""
+    messages = _long_conversation(10)
+    helpers._MESSAGE_TOKEN_CACHE.clear()
+    estimate_prompt_tokens(messages)
+
+    encoder = helpers._get_token_encoding()
+    encoded: list[str] = []
+    original = encoder.encode
+    monkeypatch.setattr(
+        encoder, "encode", lambda text, *a, **k: (encoded.append(text), original(text, *a, **k))[1]
+    )
+
+    messages.append({"role": "user", "content": "a brand new question"})
+    estimate_prompt_tokens(messages)
+
+    assert len(encoded) == 1
+    assert "a brand new question" in encoded[0]
+
+
+def test_edited_message_is_recounted() -> None:
+    """Compaction rewrites history in place; a stale count would hide that."""
+    helpers._MESSAGE_TOKEN_CACHE.clear()
+    messages = [{"role": "user", "content": "short"}]
+    small = estimate_prompt_tokens(messages)
+
+    messages[0]["content"] = "a considerably longer replacement " * 50
+    large = estimate_prompt_tokens(messages)
+
+    assert large > small * 10
+
+
+def test_cached_estimate_matches_a_single_pass_count() -> None:
+    """Caching must not drift meaningfully from counting the whole prompt at once."""
+    helpers._MESSAGE_TOKEN_CACHE.clear()
+    messages = _long_conversation(40)
+
+    cached = estimate_prompt_tokens(messages)
+
+    encoder = helpers._get_token_encoding()
+    parts: list[str] = []
+    for message in messages:
+        parts.extend(helpers._message_text_parts(message))
+    single_pass = len(encoder.encode("\n".join(parts))) + len(messages) * 4
+
+    assert abs(cached - single_pass) <= max(8, single_pass // 200)
+
+
+def test_message_token_cache_is_bounded() -> None:
+    """A long-lived gateway must not grow the cache without limit."""
+    helpers._MESSAGE_TOKEN_CACHE.clear()
+    limit = helpers._MESSAGE_TOKEN_CACHE_MAX
+
+    for index in range(limit + 200):
+        estimate_prompt_tokens([{"role": "user", "content": f"unique message {index}"}])
+
+    assert len(helpers._MESSAGE_TOKEN_CACHE) <= limit
+
+
+def test_distinct_messages_do_not_share_a_count() -> None:
+    """Different content must never collapse onto one cache entry."""
+    helpers._MESSAGE_TOKEN_CACHE.clear()
+    short = estimate_prompt_tokens([{"role": "user", "content": "hi"}])
+    long = estimate_prompt_tokens([{"role": "user", "content": "hi " * 500}])
+    assert long > short
+
+    # Same text under a different field must still be counted.
+    named = estimate_prompt_tokens([{"role": "tool", "content": "hi", "name": "lookup"}])
+    assert named > short

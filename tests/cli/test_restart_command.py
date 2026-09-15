@@ -27,9 +27,12 @@ def _make_loop():
     workspace.__truediv__ = MagicMock(return_value=MagicMock())
 
     with patch("nanobot.agent.loop.ContextBuilder"), \
-         patch("nanobot.agent.loop.SessionManager"), \
+         patch("nanobot.agent.loop.SessionManager") as mock_session_manager, \
          patch("nanobot.agent.loop.SubagentManager") as mock_sub_mgr:
         mock_sub_mgr.return_value.close = AsyncMock()
+        # The loop persists off the event loop, so the stand-in must be
+        # awaitable like the real manager.
+        mock_session_manager.return_value.async_save = AsyncMock(return_value=None)
         loop = AgentLoop(bus=bus, provider=provider, workspace=workspace)
     return loop, bus
 

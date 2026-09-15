@@ -22,6 +22,11 @@ _STRIP_SKILL_FRONTMATTER = re.compile(
 _SKILL_NAME = re.compile(r"^(?!.*--)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
 _SKILL_REFERENCE = re.compile(r"(?<![\w$])\$([A-Za-z0-9_-]+)")
 
+# (mtime_ns, size) identifies a file version; ``None`` means "not readable".
+_SkillFileKey = tuple[int, int] | None
+# Sentinel separating "caller supplied no key" from a real ``None`` key.
+_UNSET_KEY: Any = object()
+
 
 def parse_skill_metadata(content: str) -> dict[str, object] | None:
     """Parse a skill document's YAML frontmatter."""
@@ -61,6 +66,74 @@ class SkillsLoader:
         self.workspace_skills = workspace / "skills"
         self.builtin_skills = builtin_skills_dir or BUILTIN_SKILLS_DIR
         self.disabled_skills = disabled_skills or set()
+        # The system prompt is rebuilt every turn, and each skill used to be
+        # read and YAML-parsed several times per build. Cache both the file
+        # content and the parsed frontmatter, keyed by the file's identity so
+        # an edited SKILL.md is picked up on the next turn without a restart.
+        self._file_cache: dict[str, tuple[_SkillFileKey, str]] = {}
+        self._metadata_cache: dict[str, tuple[_SkillFileKey, dict[str, object] | None]] = {}
+
+    @staticmethod
+    def _file_key(path: Path) -> _SkillFileKey:
+        """Identify a file version cheaply; ``None`` when it is unreadable."""
+        try:
+            stat = path.stat()
+        except OSError:
+            return None
+        return (stat.st_mtime_ns, stat.st_size)
+
+    def _entry_facts(self, entry: dict[str, str]) -> tuple[dict[str, Any], str]:
+        """Return ``(nanobot_metadata, description)`` for one listing entry.
+
+        Resolving straight from the entry's path avoids rebuilding the whole
+        listing once per skill, which made each summary O(skills^2) in
+        directory scans.
+        """
+        raw = self._metadata_for_path(Path(entry["path"])) or {}
+        meta = self._parse_nanobot_metadata(raw.get("metadata"))
+        description = raw.get("description")
+        if not (isinstance(description, str) and description):
+            description = entry["name"]
+        return meta, description
+
+    def _read_skill_file(self, path: Path, key: _SkillFileKey = _UNSET_KEY) -> str | None:
+        """Read a SKILL.md, reusing the cached content while it is unchanged."""
+        if key is _UNSET_KEY:
+            key = self._file_key(path)
+        if key is None:
+            self._file_cache.pop(str(path), None)
+            return None
+        cached = self._file_cache.get(str(path))
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        try:
+            content = path.read_text(encoding="utf-8")
+        except OSError:
+            self._file_cache.pop(str(path), None)
+            return None
+        self._file_cache[str(path)] = (key, content)
+        return content
+
+    def _metadata_for_path(self, path: Path) -> dict[str, object] | None:
+        """Parse a skill's frontmatter once per file version.
+
+        YAML parsing dominated the per-turn cost of building the skills
+        summary, so the parsed result is cached alongside the file content.
+        """
+        key = self._file_key(path)
+        if key is None:
+            self._metadata_cache.pop(str(path), None)
+            return None
+        cached = self._metadata_cache.get(str(path))
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        # Reuse the stat already taken so content and metadata describe the
+        # same file version.
+        content = self._read_skill_file(path, key)
+        metadata = parse_skill_metadata(content) if content is not None else None
+        self._metadata_cache[str(path)] = (key, metadata)
+        return metadata
+
 
     def _skill_aliases(self) -> dict[str, str]:
         """Return compatibility aliases owned by installed CLI Apps."""
@@ -97,6 +170,25 @@ class SkillsLoader:
         Returns:
             List of skill info dicts with 'name', 'path', 'source'.
         """
+        skills = [dict(entry) for entry in self._list_skill_entries()]
+
+        if filter_unavailable:
+            return [
+                skill
+                for skill in skills
+                if self._check_requirements(self._entry_facts(skill)[0])
+            ]
+        return skills
+
+    def _list_skill_entries(self) -> list[dict[str, str]]:
+        """Return every enabled skill entry.
+
+        Deliberately uncached: plugin enablement is toggled through a marker
+        file that no directory mtime reflects, so a cached listing would keep
+        serving a disabled plugin's skills. Directory scanning is cheap; the
+        expensive part (reading and YAML-parsing each SKILL.md) is cached by
+        file identity instead.
+        """
         from nanobot.agent.plugins import enabled_agent_plugin_skills
 
         plugin_skills = enabled_agent_plugin_skills(self.workspace)
@@ -125,8 +217,6 @@ class SkillsLoader:
                     disabled.update((legacy, canonical))
             skills = [s for s in skills if s["name"] not in disabled]
 
-        if filter_unavailable:
-            return [skill for skill in skills if self._check_requirements(self._get_skill_meta(skill["name"]))]
         return skills
 
     def load_skill(self, name: str) -> str | None:
@@ -139,11 +229,16 @@ class SkillsLoader:
         Returns:
             Skill content or None if not found.
         """
-        skills = self.list_skills(filter_unavailable=False)
-        available = {skill["name"] for skill in skills}
-        resolved = name if name in available else self._skill_aliases().get(name, name)
-        entry = next((skill for skill in skills if skill["name"] == resolved), None)
-        return Path(entry["path"]).read_text(encoding="utf-8") if entry else None
+        entry = self._resolve_entry(name)
+        return self._read_skill_file(Path(entry["path"])) if entry else None
+
+    def _resolve_entry(self, name: str) -> dict[str, str] | None:
+        """Find a skill entry by name, honouring CLI App compatibility aliases."""
+        skills = self._list_skill_entries()
+        by_name = {skill["name"]: skill for skill in skills}
+        if name in by_name:
+            return by_name[name]
+        return by_name.get(self._skill_aliases().get(name, name))
 
     def load_skills_for_context(self, skill_names: list[str]) -> str:
         """
@@ -250,9 +345,8 @@ class SkillsLoader:
             lines = [f"### {label} (`{display_root}`)"]
             for entry in entries:
                 skill_name = entry["name"]
-                meta = self._get_skill_meta(skill_name)
+                meta, desc = self._entry_facts(entry)
                 available = self._check_requirements(meta)
-                desc = self.get_skill_description(skill_name)
                 suffix = ""
                 if not available:
                     missing = self._get_missing_requirements(meta)
@@ -369,4 +463,5 @@ class SkillsLoader:
         Returns:
             Metadata dict or None.
         """
-        return parse_skill_metadata(self.load_skill(name) or "")
+        entry = self._resolve_entry(name)
+        return self._metadata_for_path(Path(entry["path"])) if entry else None

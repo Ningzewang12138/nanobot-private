@@ -171,14 +171,6 @@ BUILTIN_COMMAND_SPECS: tuple[BuiltinCommandSpec, ...] = (
         "List available slash commands.",
         "circle-help",
     ),
-    BuiltinCommandSpec(
-        "/pairing",
-        "Manage pairing",
-        "List, approve, deny or revoke pairing requests.",
-        "shield",
-        "[list|approve <code>|deny <code>|revoke <user_id>]",
-        accepts_args=True,
-    ),
 )
 
 
@@ -320,7 +312,7 @@ async def cmd_new(ctx: CommandContext) -> OutboundMessage:
             provider_state=None,
         )
     session.clear()
-    loop.sessions.save(session)
+    await loop.sessions.async_save(session)
     loop.sessions.invalidate(session.key)
     if archive_snapshot is not None and runtime is not None:
         loop.schedule_background(
@@ -912,17 +904,6 @@ async def cmd_goal(ctx: CommandContext) -> OutboundMessage | None:
     return None
 
 
-async def cmd_pairing(ctx: CommandContext) -> OutboundMessage:
-    """List, approve, deny or revoke pairing requests."""
-    from nanobot.pairing import PAIRING_COMMAND_META_KEY, handle_pairing_command
-
-    reply = handle_pairing_command(ctx.msg.channel, ctx.args)
-    return OutboundMessage(
-        channel=ctx.msg.channel,
-        chat_id=ctx.msg.chat_id,
-        content=reply,
-        metadata={PAIRING_COMMAND_META_KEY: True},
-    )
 
 
 async def cmd_skill(ctx: CommandContext) -> OutboundMessage:
@@ -1064,7 +1045,5 @@ def register_builtin_commands(router: CommandRouter) -> None:
     router.prefix("/evaluator-prompt ", cmd_evaluator_prompt)
     router.exact("/skill", cmd_skill)
     router.exact("/help", cmd_help)
-    router.exact("/pairing", cmd_pairing)
-    router.prefix("/pairing ", cmd_pairing)
     router.exact(USER_SHELL_COMMAND, cmd_user_shell)
     router.prefix(f"{USER_SHELL_COMMAND} ", cmd_user_shell)

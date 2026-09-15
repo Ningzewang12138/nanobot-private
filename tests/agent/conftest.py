@@ -80,9 +80,12 @@ def make_loop(
 
     if patch_deps:
         with patch("nanobot.agent.loop.ContextBuilder"), \
-             patch("nanobot.agent.loop.SessionManager"), \
+             patch("nanobot.agent.loop.SessionManager") as mock_sessions, \
              patch("nanobot.agent.loop.SubagentManager") as mock_sub_mgr:
             mock_sub_mgr.return_value.cancel_by_session = AsyncMock(return_value=0)
+            # The loop persists off the event loop, so the stand-in must be
+            # awaitable like the real manager.
+            mock_sessions.return_value.async_save = AsyncMock(return_value=None)
             return AgentLoop(**kwargs)
     return AgentLoop(**kwargs)
 

@@ -1,5 +1,6 @@
 """Session management for conversation history."""
 
+import asyncio
 import base64
 import errno
 import hashlib
@@ -1418,13 +1419,17 @@ class JsonlSessionStore:
                 if checkpoint_path.is_file() and not checkpoint_path.is_symlink():
                     checkpoint_path.unlink()
 
-    def _save_unlocked(self, session: Session, *, fsync: bool = False) -> None:
-        path = self.get_session_path(session.key)
-        tmp_path = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
+    @staticmethod
+    def render_session(session: Session) -> str:
+        """Serialize a session to its on-disk JSONL form.
 
-        try:
-            with open(tmp_path, "x", encoding="utf-8") as f:
-                metadata_line = {
+        Kept separate from writing so an async caller can take this snapshot
+        on the event loop, where no other coroutine can mutate the session
+        mid-serialization, and hand the finished text to a worker thread.
+        """
+        lines = [
+            json.dumps(
+                {
                     "_type": "metadata",
                     "key": session.key,
                     "created_at": session.created_at.isoformat(),
@@ -1434,16 +1439,42 @@ class JsonlSessionStore:
                     # Keep old nanobot releases able to read sessions written
                     # during the field-name migration.
                     "last_consolidated": session.last_consolidated,
-                }
-                f.write(json.dumps(metadata_line, ensure_ascii=False) + "\n")
-                if session.provider_state is not None:
-                    provider_state_line = {
+                },
+                ensure_ascii=False,
+            )
+        ]
+        if session.provider_state is not None:
+            lines.append(
+                json.dumps(
+                    {
                         "_type": _PROVIDER_STATE_RECORD_TYPE,
                         "state": session.provider_state.to_private_record(),
-                    }
-                    f.write(json.dumps(provider_state_line, ensure_ascii=False) + "\n")
-                for msg in session.messages:
-                    f.write(json.dumps(msg, ensure_ascii=False) + "\n")
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        lines.extend(json.dumps(msg, ensure_ascii=False) for msg in session.messages)
+        return "".join(line + "\n" for line in lines)
+
+    def write_rendered(self, key: str, payload: str, *, fsync: bool = False) -> None:
+        """Atomically replace one session file with an already-rendered snapshot."""
+        with self._session_files_lock:
+            self._write_rendered_unlocked(key, payload, fsync=fsync)
+
+    def _save_unlocked(self, session: Session, *, fsync: bool = False) -> None:
+        self._write_rendered_unlocked(
+            session.key,
+            self.render_session(session),
+            fsync=fsync,
+        )
+
+    def _write_rendered_unlocked(self, key: str, payload: str, *, fsync: bool = False) -> None:
+        path = self.get_session_path(key)
+        tmp_path = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
+
+        try:
+            with open(tmp_path, "x", encoding="utf-8") as f:
+                f.write(payload)
                 if fsync:
                     f.flush()
                     os.fsync(f.fileno())
@@ -1452,7 +1483,7 @@ class JsonlSessionStore:
 
             # The full record now contains the authoritative checkpoint state (or
             # its removal), so an older volatile overlay is no longer needed.
-            self.get_runtime_checkpoint_path(session.key).unlink(missing_ok=True)
+            self.get_runtime_checkpoint_path(key).unlink(missing_ok=True)
 
             if fsync:
                 with suppress(PermissionError):
@@ -1896,6 +1927,33 @@ class SessionManager:
             return
 
         self._store.save(session, fsync=fsync)
+        self._remember(session)
+
+    async def async_save(self, session: Session, *, fsync: bool = False) -> None:
+        """Persist a session without holding the event loop for the file write.
+
+        The snapshot is rendered here, on the loop, so no other coroutine can
+        append a message or edit metadata while the session is being
+        serialized. Only the atomic replace runs in a worker thread, which is
+        what turns into a visible stall on slow or networked filesystems.
+
+        Stores other than the built-in JSONL one keep the synchronous path,
+        since handing them a live session to write off-thread would reintroduce
+        exactly that race.
+        """
+        if not session.policy.persist:
+            return
+        if self._store is not self._jsonl_store:
+            self.save(session, fsync=fsync)
+            return
+
+        payload = self._jsonl_store.render_session(session)
+        await asyncio.to_thread(
+            self._jsonl_store.write_rendered,
+            session.key,
+            payload,
+            fsync=fsync,
+        )
         self._remember(session)
 
     def save_runtime_checkpoint(self, session: Session) -> None:

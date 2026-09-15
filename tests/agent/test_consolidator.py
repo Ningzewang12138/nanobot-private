@@ -53,6 +53,7 @@ def runtime(mock_provider):
 def consolidator(store):
     sessions = MagicMock()
     sessions.save = MagicMock()
+    sessions.async_save = AsyncMock(return_value=None)
     # When maybe_consolidate_by_tokens refreshes the session reference via
     # get_or_create(session.key), it should get back the same object the test
     # passed in.  Store sessions by key so the lookup is transparent.

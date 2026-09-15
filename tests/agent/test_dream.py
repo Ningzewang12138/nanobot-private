@@ -416,11 +416,12 @@ class TestEphemeralDirect:
         )
 
         with (
-            patch("nanobot.agent.loop.SessionManager"),
+            patch("nanobot.agent.loop.SessionManager") as mock_session_manager,
             patch("nanobot.agent.loop.SubagentManager") as mock_sub,
             patch("nanobot.agent.loop.Consolidator") as mock_consolidator_cls,
         ):
             mock_sub.return_value.cancel_by_session = AsyncMock(return_value=0)
+            mock_session_manager.return_value.async_save = AsyncMock(return_value=None)
             mock_consolidator_cls.return_value.maybe_consolidate_by_tokens = AsyncMock()
             loop = AgentLoop(
                 bus=bus,
@@ -656,11 +657,12 @@ class TestEphemeralHooks:
         spy.after_iteration = AsyncMock()
 
         with (
-            patch("nanobot.agent.loop.SessionManager"),
+            patch("nanobot.agent.loop.SessionManager") as mock_session_manager,
             patch("nanobot.agent.loop.SubagentManager") as mock_sub,
             patch("nanobot.agent.loop.Consolidator") as mock_consolidator_cls,
         ):
             mock_sub.return_value.cancel_by_session = AsyncMock(return_value=0)
+            mock_session_manager.return_value.async_save = AsyncMock(return_value=None)
             mock_consolidator_cls.return_value.maybe_consolidate_by_tokens = AsyncMock()
             loop = AgentLoop(
                 bus=bus,

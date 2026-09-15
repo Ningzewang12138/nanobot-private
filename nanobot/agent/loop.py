@@ -1207,7 +1207,7 @@ class AgentLoop:
                 session_metadata=session_metadata,
                 message_metadata=request_metadata,
             )
-            # Push final content through stream so streaming channels (e.g. Feishu)
+            # Push final content through stream so streaming transports
             # update the card instead of leaving it empty.
             if on_stream and on_stream_end and should_stream:
                 stream_content = (
@@ -1238,6 +1238,7 @@ class AgentLoop:
         self._running = True
         try:
             logger.info("Agent loop started")
+            self.schedule_background(self._prewarm_provider())
 
             while self._running:
                 try:
@@ -1331,7 +1332,7 @@ class AgentLoop:
                                 PENDING_FOLLOWUP_ID_KEY: followup_id,
                             },
                         )
-                        self.sessions.save(session)
+                        await self.sessions.async_save(session)
                     try:
                         self._pending_queues[effective_key].put_nowait(pending_msg)
                     except asyncio.QueueFull:
@@ -1445,7 +1446,7 @@ class AgentLoop:
                         session = self.sessions.get_or_create(key)
                         if restore_runtime_checkpoint(session):
                             self._clear_pending_user_turn(session)
-                            self.sessions.save(session)
+                            await self.sessions.async_save(session)
                             logger.info(
                                 "Restored partial context for cancelled session {}",
                                 key,
@@ -1555,6 +1556,25 @@ class AgentLoop:
             raise errors[0]
         if errors:
             raise BaseExceptionGroup("failed to close agent resources", errors)
+
+    async def _prewarm_provider(self) -> None:
+        """Warm the default provider connection without blocking startup.
+
+        Runs in the background so the client stays lazily built for anyone who
+        never sends a turn, while a user who does avoids paying DNS and TLS
+        latency on their first message.
+        """
+        try:
+            runtime = self.runtime_resolver.runtime
+        except Exception as exc:
+            logger.debug("Provider prewarm skipped, no runtime yet: {}", exc)
+            return
+        try:
+            await runtime.provider.prewarm()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("Provider prewarm failed (non-fatal): {}", exc)
 
     def schedule_background(self, coro: Coroutine[Any, Any, Any]) -> None:
         """Schedule a coroutine as a tracked background task (drained on shutdown)."""
@@ -1795,12 +1815,12 @@ class AgentLoop:
             self.workspace_scopes.persist_message_scope(session, msg)
 
         if restore_runtime_checkpoint(session):
-            self.sessions.save(session)
+            await self.sessions.async_save(session)
         if (
             RECOVERY_INBOUND_METADATA_KEY not in msg.metadata
             and restore_pending_interruption(session)
         ):
-            self.sessions.save(session)
+            await self.sessions.async_save(session)
 
     async def _compact_session(self, ctx: TurnContext) -> None:
         session = ctx.require_session()
@@ -1848,7 +1868,7 @@ class AgentLoop:
                     "assistant", result.content, _command=True
                 )
                 self._clear_pending_user_turn(session)
-                self.sessions.save(session)
+                await self.sessions.async_save(session)
                 if not ctx.ephemeral:
                     await self.runtime_event_publisher.session_turn_persisted(
                         ctx.msg,
@@ -1903,7 +1923,7 @@ class AgentLoop:
                 # provider compatibility or prompt assembly work. A compatible
                 # staged state replaces this in a second atomic save below.
                 session.provider_state = None
-                self.sessions.save(session)
+                await self.sessions.async_save(session)
             ctx.input_persisted_early = True
         await ctx.delivery.runtime_admitted(runtime)
 
@@ -1967,7 +1987,7 @@ class AgentLoop:
         elif subagent_followup_persisted and staged_provider_state:
             # Upgrade the replay-safe baseline to the resumable state before
             # prompt assembly and the first model checkpoint.
-            self.sessions.save(session)
+            await self.sessions.async_save(session)
         ctx.initial_messages = self._build_initial_messages(ctx)
 
         if ctx.on_progress is None:
@@ -2051,7 +2071,7 @@ class AgentLoop:
             )
         self._clear_pending_user_turn(session)
         self._clear_runtime_checkpoint(session)
-        self.sessions.save(session)
+        await self.sessions.async_save(session)
         if not ctx.ephemeral:
             await self.runtime_event_publisher.session_turn_persisted(
                 ctx.msg,

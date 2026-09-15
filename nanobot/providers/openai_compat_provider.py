@@ -48,6 +48,7 @@ from nanobot.providers.openai_responses import (
 )
 
 if TYPE_CHECKING:
+    import httpx
     from openai import AsyncOpenAI as AsyncOpenAIType
 
     from nanobot.providers.registry import ProviderSpec
@@ -129,6 +130,13 @@ _MIMO_THINKING_MODELS: frozenset[str] = frozenset({
     "mimo-v2-omni",
 })
 _OPENAI_COMPAT_REQUEST_TIMEOUT_S = 120.0
+# How long an idle pooled connection survives. Long enough to bridge user
+# think-time and tool execution between turns of the same conversation.
+_KEEPALIVE_EXPIRY_S = 300.0
+# Prewarm must never delay startup; it runs in the background and gives up fast.
+_PREWARM_TIMEOUT_S = 8.0
+# Matches the OpenAI SDK's own default connect timeout.
+_CONNECT_TIMEOUT_S = 5.0
 
 # Maps ProviderSpec.thinking_style → extra_body builder.
 # Each builder takes a bool (thinking_enabled) and returns the dict to
@@ -204,6 +212,22 @@ def _gateway_reasoning_extra_body(style: str, effort: str | None) -> dict[str, A
         return None
     builder = _GATEWAY_REASONING_STYLE_MAP.get(style)
     return builder(effort) if builder else None
+
+
+def _agent_loop_limits() -> "httpx.Limits":
+    """Connection pool sized for an agent loop rather than one-off requests.
+
+    An agent turn is a burst of calls separated by user think-time and tool
+    execution. The SDK default ``keepalive_expiry`` of 5s drops the pooled
+    connection during those pauses, so every turn pays a new TLS handshake.
+    """
+    import httpx
+
+    return httpx.Limits(
+        max_connections=1000,
+        max_keepalive_connections=100,
+        keepalive_expiry=_KEEPALIVE_EXPIRY_S,
+    )
 
 
 def _openai_compat_timeout_s() -> float:
@@ -544,6 +568,7 @@ class OpenAICompatProvider(LLMProvider):
         # to create (~700 ms on Windows). Defer until first use.
         self._client: AsyncOpenAIType | None = None
         self._client_lock = asyncio.Lock()
+        self._http_client: httpx.AsyncClient | None = None
 
         # Responses API circuit breaker: skip after repeated failures,
         # probe again after _RESPONSES_PROBE_INTERVAL_S seconds.
@@ -562,6 +587,7 @@ class OpenAICompatProvider(LLMProvider):
                 proxy=self._proxy,
                 trust_env=False,
                 follow_redirects=True,
+                limits=_agent_loop_limits(),
             )
         elif self._is_local:
             # Local model servers (Ollama, llama.cpp, vLLM) often close idle
@@ -584,9 +610,19 @@ class OpenAICompatProvider(LLMProvider):
                 timeout=timeout_s,
                 transport=httpx.AsyncHTTPTransport(proxy=None, limits=_local_limits),
             )
-        # else: http_client stays None → SDK creates DefaultAsyncHttpxClient
-        # which already reads proxy env vars via trust_env=True, has proper
-        # connection limits, and follows redirects.
+        else:
+            # The SDK default pool expires idle connections after 5s, so any
+            # think-time longer than that costs a fresh DNS + TCP + TLS
+            # handshake on the next turn. Keep the SDK's other defaults
+            # (trust_env for proxy vars, redirects) and widen only the pool.
+            http_client = httpx.AsyncClient(
+                # Reading can legitimately take minutes on reasoning models,
+                # but connecting must fail fast when the host is unreachable.
+                timeout=httpx.Timeout(timeout_s, connect=_CONNECT_TIMEOUT_S),
+                follow_redirects=True,
+                limits=_agent_loop_limits(),
+            )
+        self._http_client = http_client
         self._client = AsyncOpenAI(
             api_key=self._api_key_for_client,
             base_url=self._effective_base,
@@ -596,6 +632,36 @@ class OpenAICompatProvider(LLMProvider):
             timeout=timeout_s,
             http_client=http_client,
         )
+
+    async def prewarm(self) -> None:
+        """Complete DNS, TCP and TLS so the first real call does not pay for it.
+
+        Sends no model request: a HEAD to the API base is enough to put a live
+        connection in the pool. Local endpoints are skipped because their pool
+        keeps no idle connections anyway.
+        """
+        if self._is_local or not self._effective_base:
+            return
+        try:
+            await self._ensure_client()
+            client = self._http_client
+            if client is None:
+                return
+            await asyncio.wait_for(
+                client.head(self._effective_base, headers=self._default_headers),
+                timeout=_PREWARM_TIMEOUT_S,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            # Any answer at all means the connection is warm; anything else is
+            # a startup-time condition the first real request will report.
+            logger.debug(
+                "Provider '{}' prewarm skipped: {}: {}",
+                self.provider_name,
+                type(exc).__name__,
+                exc,
+            )
 
     async def _ensure_client(self) -> AsyncOpenAIType:
         """Return the shared OpenAI client, creating it on first call."""

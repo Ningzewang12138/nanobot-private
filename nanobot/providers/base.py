@@ -603,6 +603,19 @@ _SYNTHETIC_USER_CONTENT = "(conversation continued)"
 class LLMProvider(ABC):
     """Base class for LLM providers."""
 
+    async def prewarm(self) -> None:
+        """Open the network path to the provider ahead of the first request.
+
+        Best effort and never raises: a provider that cannot be reached at
+        startup must still allow the agent to run, because the credentials or
+        the network may only become valid later.
+
+        Implementations must not spend tokens. Establishing the connection is
+        the point; issuing a real completion to warm it would bill the user on
+        every start.
+        """
+        return None
+
     _CHAT_RETRY_DELAYS = (1, 2, 4)
     _PERSISTENT_MAX_DELAY = 60
     _PERSISTENT_IDENTICAL_ERROR_LIMIT = 10

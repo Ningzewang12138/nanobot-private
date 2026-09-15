@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -560,3 +562,147 @@ def test_check_requirements_tolerates_null_requires_and_lists(tmp_path: Path) ->
         "missing_bins": [],
         "missing_env": [],
     }
+
+
+# ---------------------------------------------------------------------------
+# Caching
+# ---------------------------------------------------------------------------
+
+
+def _skill_with_description(base: Path, name: str, description: str) -> Path:
+    skill_dir = base / name
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    path = skill_dir / "SKILL.md"
+    path.write_text(
+        f"---\ndescription: {description}\n---\n\n# {name}\n", encoding="utf-8"
+    )
+    return path
+
+
+def test_repeated_summaries_reuse_cached_skill_files(tmp_path: Path, monkeypatch) -> None:
+    """The system prompt is rebuilt every turn; it must not re-read every skill."""
+    workspace = tmp_path / "ws"
+    (workspace / "skills").mkdir(parents=True)
+    builtin = tmp_path / "builtin"
+    builtin.mkdir()
+    for index in range(3):
+        _skill_with_description(builtin, f"skill{index}", f"does thing {index}")
+
+    loader = SkillsLoader(workspace, builtin_skills_dir=builtin)
+    first = loader.build_skills_summary()
+
+    reads: list[str] = []
+    original = Path.read_text
+
+    def counting(self: Path, *args, **kwargs):
+        reads.append(str(self))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counting)
+    second = loader.build_skills_summary()
+
+    assert second == first
+    assert reads == []
+
+
+def test_edited_skill_is_picked_up_without_restart(tmp_path: Path) -> None:
+    """A cached skill must not go stale when its SKILL.md changes."""
+    workspace = tmp_path / "ws"
+    (workspace / "skills").mkdir(parents=True)
+    builtin = tmp_path / "builtin"
+    builtin.mkdir()
+    path = _skill_with_description(builtin, "demo", "original description")
+
+    loader = SkillsLoader(workspace, builtin_skills_dir=builtin)
+    assert "original description" in loader.build_skills_summary()
+    assert loader.get_skill_description("demo") == "original description"
+
+    path.write_text(
+        "---\ndescription: updated description\n---\n\n# demo\n", encoding="utf-8"
+    )
+    # Force a distinct mtime even on filesystems with coarse timestamps.
+    stat = path.stat()
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+
+    assert loader.get_skill_description("demo") == "updated description"
+    assert "updated description" in loader.build_skills_summary()
+    assert "original description" not in loader.build_skills_summary()
+
+
+def test_skill_added_after_first_listing_is_discovered(tmp_path: Path) -> None:
+    """A newly installed skill must appear without recreating the loader."""
+    workspace = tmp_path / "ws"
+    (workspace / "skills").mkdir(parents=True)
+    builtin = tmp_path / "builtin"
+    builtin.mkdir()
+    _skill_with_description(builtin, "first", "the first skill")
+
+    loader = SkillsLoader(workspace, builtin_skills_dir=builtin)
+    names = {entry["name"] for entry in loader.list_skills(filter_unavailable=False)}
+    assert names == {"first"}
+
+    _skill_with_description(builtin, "second", "the second skill")
+    stat = builtin.stat()
+    os.utime(builtin, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+
+    names = {entry["name"] for entry in loader.list_skills(filter_unavailable=False)}
+    assert names == {"first", "second"}
+    assert "the second skill" in loader.build_skills_summary()
+
+
+def test_removed_skill_disappears_from_listing(tmp_path: Path) -> None:
+    """Deleting a skill directory must invalidate the cached listing."""
+    workspace = tmp_path / "ws"
+    (workspace / "skills").mkdir(parents=True)
+    builtin = tmp_path / "builtin"
+    builtin.mkdir()
+    _skill_with_description(builtin, "keep", "kept skill")
+    _skill_with_description(builtin, "drop", "dropped skill")
+
+    loader = SkillsLoader(workspace, builtin_skills_dir=builtin)
+    assert len(loader.list_skills(filter_unavailable=False)) == 2
+
+    shutil.rmtree(builtin / "drop")
+    stat = builtin.stat()
+    os.utime(builtin, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+
+    names = {entry["name"] for entry in loader.list_skills(filter_unavailable=False)}
+    assert names == {"keep"}
+    assert loader.load_skill("drop") is None
+
+
+def test_unreadable_skill_file_does_not_serve_stale_content(tmp_path: Path) -> None:
+    """If a SKILL.md vanishes, the loader must report it missing, not cached."""
+    workspace = tmp_path / "ws"
+    (workspace / "skills").mkdir(parents=True)
+    builtin = tmp_path / "builtin"
+    builtin.mkdir()
+    path = _skill_with_description(builtin, "demo", "a description")
+
+    loader = SkillsLoader(workspace, builtin_skills_dir=builtin)
+    assert loader.load_skill("demo") is not None
+
+    path.unlink()
+    assert loader.load_skill("demo") is None
+    assert loader.get_skill_metadata("demo") is None
+
+
+def test_two_loaders_do_not_share_cache_state(tmp_path: Path) -> None:
+    """Caches are per loader, so one workspace cannot leak into another."""
+    builtin_a = tmp_path / "a"
+    builtin_a.mkdir()
+    builtin_b = tmp_path / "b"
+    builtin_b.mkdir()
+    _skill_with_description(builtin_a, "demo", "from workspace a")
+    _skill_with_description(builtin_b, "demo", "from workspace b")
+
+    ws_a = tmp_path / "wsa"
+    (ws_a / "skills").mkdir(parents=True)
+    ws_b = tmp_path / "wsb"
+    (ws_b / "skills").mkdir(parents=True)
+
+    loader_a = SkillsLoader(ws_a, builtin_skills_dir=builtin_a)
+    loader_b = SkillsLoader(ws_b, builtin_skills_dir=builtin_b)
+
+    assert loader_a.get_skill_description("demo") == "from workspace a"
+    assert loader_b.get_skill_description("demo") == "from workspace b"

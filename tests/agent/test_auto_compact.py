@@ -252,11 +252,17 @@ class TestAgentLoopTTLParam:
             content="hello",
         )
         await loop._process_message(msg)
-        session.get_history.assert_called_once()
-        kwargs = session.get_history.call_args.kwargs
-        assert isinstance(kwargs.get("max_tokens"), int)
-        assert kwargs["max_tokens"] > 0
-        assert set(kwargs) == {"max_tokens", "extend_to_user"}
+        # Background consolidation also reads history, so assert on the turn's
+        # own budgeted read rather than on the total number of reads.
+        budgeted = [
+            call.kwargs
+            for call in session.get_history.call_args_list
+            if "max_tokens" in call.kwargs
+        ]
+        assert len(budgeted) == 1
+        assert isinstance(budgeted[0]["max_tokens"], int)
+        assert budgeted[0]["max_tokens"] > 0
+        assert set(budgeted[0]) == {"max_tokens", "extend_to_user"}
 
 
 class TestAutoCompact:

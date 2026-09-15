@@ -82,5 +82,6 @@ class TestCloudEndpointProxyEnabled:
             proxy=proxy,
             trust_env=False,
             follow_redirects=True,
+            limits=openai_compat_provider._agent_loop_limits(),
         )
         assert openai_client.call_args.kwargs["http_client"] is http_client
