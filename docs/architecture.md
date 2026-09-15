@@ -1,6 +1,6 @@
 # Architecture
 
-This page maps nanobot's runtime behavior to source files. Use it when you are debugging internals, reviewing a PR, adding a provider/channel/tool, or trying to understand where a user-visible behavior comes from.
+This page maps nanobot's runtime behavior to source files. Use it when you are debugging internals, reviewing a PR, adding a provider or tool, or trying to understand where a user-visible behavior comes from.
 
 For the product-level mental model, read [`concepts.md`](./concepts.md) first.
 
@@ -8,7 +8,7 @@ For the product-level mental model, read [`concepts.md`](./concepts.md) first.
 
 ```mermaid
 flowchart LR
-    Channel["Channel<br/>CLI, WebUI, chat apps"] --> Bus["MessageBus<br/>InboundMessage"]
+    Channel["Client<br/>CLI, WebUI"] --> Bus["MessageBus<br/>InboundMessage"]
     Bus --> Loop["AgentLoop<br/>session, workspace, context"]
     Loop --> Runner["AgentRunner<br/>provider/tool loop"]
     Runner --> Provider["Provider<br/>LLM backend"]
@@ -35,12 +35,12 @@ Main files:
 
 ## Agent Loop vs Agent Runner
 
-`AgentLoop` owns the channel-facing turn:
+`AgentLoop` owns the client-facing turn:
 
 - receives inbound messages;
 - determines the effective session and workspace scope;
 - builds context;
-- wires hooks, progress, and channel metadata;
+- wires hooks, progress, and delivery metadata;
 - publishes outbound messages.
 
 `AgentRunner` owns the model-facing loop:
@@ -58,7 +58,7 @@ that lifecycle. `AgentLoop.from_config()` therefore requires a caller-owned
 `ToolRegistry`; callers using MCP share it with their application-owned
 `MCPProvider`.
 
-Keep this split in mind when debugging. If a problem is about channel routing, session keys, workspace selection, or outbound delivery, start in `agent/loop.py`. If it is about provider calls, tool calls, streaming, or iteration limits, start in `agent/runner.py`.
+Keep this split in mind when debugging. If a problem is about routing, session keys, workspace selection, or outbound delivery, start in `agent/loop.py`. If it is about provider calls, tool calls, streaming, or iteration limits, start in `agent/runner.py`.
 
 ## Providers
 
@@ -79,32 +79,30 @@ Useful docs:
 - [`providers.md`](./providers.md) for practical setup;
 - [`configuration.md#providers`](./configuration.md#providers) for exact provider reference.
 
-## Channels
+## Local transports
 
-Channels translate external platforms into `InboundMessage` events and send `OutboundMessage` events back to the platform.
+The WebSocket transport serves the browser UI and translates its messages into
+`InboundMessage` events. The terminal client uses the same local runtime and
+session store; nanobot does not include third-party chat transports.
 
 Main files:
 
 | Area | Files |
 |---|---|
-| Base channel contract | `nanobot/channels/base.py` |
-| Channel packages | `nanobot/channels/<channel>/` |
-| Discovery and lifecycle | `nanobot/channels/manager.py` |
-| WebSocket/WebUI channel | `nanobot/channels/websocket/` |
+| Local transport lifecycle | `nanobot/channels/manager.py` |
+| WebSocket/WebUI transport | `nanobot/channels/websocket/` |
 
-Channels are discovered by scanning self-contained packages under `nanobot/channels/`. Add a channel by contributing one package that follows [`channel-package-guide.md`](./channel-package-guide.md).
 
 ## WebUI and Gateway
 
 `nanobot gateway` starts:
 
-- enabled chat channels;
-- the WebSocket channel when configured;
+- the WebSocket transport when configured;
 - workspace-scoped cron service;
 - system jobs such as Dream and heartbeat;
 - the health endpoint on `gateway.port`.
 
-The packaged WebUI is served by the WebSocket channel, not the health endpoint:
+The packaged WebUI is served by the WebSocket transport, not the health endpoint:
 
 | Surface | Default |
 |---|---|
@@ -197,16 +195,15 @@ Security-sensitive code paths include:
 | Shell sandboxing | `nanobot/agent/tools/shell.py` |
 | SSRF/network checks | `nanobot/security/network.py`, `nanobot/agent/tools/web.py` |
 | PTH guard and CLI startup security | `nanobot/security/` and CLI entrypoints |
-| Channel access control | channel config in `nanobot/channels/*.py` |
+| WebUI transport access control | `channels.websocket` config in `nanobot/channels/websocket/runtime.py` |
 
-When changing tools, channels, file access, WebUI workspace behavior, or network fetching, treat security as part of the functional behavior and update docs if the user-facing boundary changes.
+When changing tools, file access, WebUI workspace behavior, or network fetching, treat security as part of the functional behavior and update docs if the user-facing boundary changes.
 
 ## Extension Points
 
 | Extension | How |
 |---|---|
 | Provider | Add `ProviderSpec` in `providers/registry.py`, add schema field in `config/schema.py`, implement provider only if the generic backend is not enough |
-| Channel | Export a `ChannelPlugin` descriptor, keep its runtime and optional setup surfaces in one package, and follow [`channel-package-guide.md`](./channel-package-guide.md) |
 | Tool | Implement a tool under `agent/tools/` or expose a plugin entry point |
 | Agent Plugin | Add a v1 package under `<workspace>/plugins/` and enable it from Apps |
 | MCP | Add `tools.mcpServers` config or bundle the server in an Agent Plugin |
@@ -231,9 +228,9 @@ Choose tests based on the changed surface:
 | Change | Minimum useful verification |
 |---|---|
 | Provider behavior | Provider unit tests or a mocked API path; `nanobot agent -m "Hello!"` with safe config when possible |
-| Channel behavior | Channel tests plus `nanobot gateway` startup path |
+| Transport behavior | WebSocket transport tests plus the `nanobot gateway` startup path |
 | WebUI behavior | WebUI tests/build and, for routing/settings/chat changes, browser-level verification through the gateway |
 | Tool behavior | Tool unit tests and an agent-run path when schema or model-facing behavior changes |
 | Docs | Link checks, command accuracy against CLI/schema, and `git diff --check` |
 
-For user-facing flows, prefer at least one verification path through the public surface the user actually touches: CLI command, HTTP endpoint, WebSocket/WebUI, chat channel, or packaged import.
+For user-facing flows, prefer at least one verification path through the public surface the user actually touches: CLI command, HTTP endpoint, WebSocket/WebUI, or packaged import.

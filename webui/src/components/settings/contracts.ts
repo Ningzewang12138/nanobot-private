@@ -7,7 +7,6 @@ export type SettingsSectionKey =
   | "image"
   | "voice"
   | "browser"
-  | "channels"
   | "apps"
   | "automations"
   | "skills"

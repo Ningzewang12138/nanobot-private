@@ -1,7 +1,7 @@
 # How to Secure a Local AI Agent with nanobot
 
 This guide covers the practical controls to review before letting a nanobot
-agent access files, shell commands, web fetch, chat apps, or remote users.
+agent access files, shell commands, web fetch, or remote users.
 
 ## What you will build
 
@@ -12,7 +12,7 @@ agent access files, shell commands, web fetch, chat apps, or remote users.
 
 ## When to use this
 
-Use this before exposing nanobot to teammates, chat apps, public networks, broad
+Use this before exposing nanobot to teammates, public networks, broad
 web access, or unattended automations.
 
 ## Install
@@ -44,12 +44,10 @@ Start with workspace restriction:
 
 ## Production notes
 
-- Use environment variables for provider keys, bot tokens, and mailbox
-  passwords.
+- Use environment variables for provider keys and the WebUI token secret.
 - Keep one workspace per trust boundary.
-- Prefer pairing for DM-capable chat apps, use narrow `allowFrom` lists only
-  when static allowlists are intentional, and keep group policy mention-only at
-  first.
+- Require a WebSocket `token` or `tokenIssueSecret` whenever the WebUI is
+  reachable beyond localhost.
 - Bind WebUI, WebSocket, and API services to localhost unless remote access is
   intentional.
 
@@ -59,8 +57,8 @@ Start with workspace restriction:
 - `tools.exec.enable: false` removes shell execution entirely.
 - HTTP web fetch and HTTP MCP use SSRF protections by default.
 - Adding broad `tools.ssrfWhitelist` ranges increases exposure.
-- `allowFrom: ["*"]` bypasses pairing and means anyone who can reach that
-  channel can talk to the bot.
+- A WebUI bound beyond localhost without a token means anyone who can reach
+  that port can talk to the agent.
 
 ## Troubleshooting
 
@@ -73,6 +71,4 @@ Start with workspace restriction:
 ## Related nanobot docs
 
 - [Configuration: Security](../configuration.md#security)
-- [Pairing](../configuration.md#pairing)
 - [Deployment](../deployment.md)
-- [Chat Apps](../chat-apps.md)

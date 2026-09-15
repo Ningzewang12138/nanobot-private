@@ -8,9 +8,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Eye, EyeOff, Moon, PanelLeft, ShieldCheck, Sun, X } from "lucide-react";
+import { Eye, EyeOff, Moon, PanelLeft, Sun } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { channelUiPresentation } from "@/channel-plugins/registry";
 import { Sidebar } from "@/components/Sidebar";
 import type { SidebarDeleteItem } from "@/components/ChatList";
 import type { SettingsSectionKey } from "@/components/settings/SettingsView";
@@ -40,11 +39,8 @@ import { useSessions } from "@/hooks/useSessions";
 import { useDeferredTitleRefresh } from "@/hooks/useDeferredTitleRefresh";
 import { useSidebarState } from "@/hooks/useSidebarState";
 import { useSkills } from "@/hooks/useSkills";
-import { useLogoFallback } from "@/hooks/useLogoFallback";
-import { usePageVisibility } from "@/hooks/usePageVisibility";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { ThemeProvider, useTheme } from "@/hooks/useTheme";
-import { logoFallbackUrls } from "@/lib/provider-brand";
 import { cn } from "@/lib/utils";
 import {
   BootstrapAuthRequiredError,
@@ -63,7 +59,6 @@ import type {
   BootstrapResponse,
   ChatSummary,
   RuntimeSurface,
-  PairingRequestInfo,
   SessionAutomationJob,
   SettingsPayload,
   WorkspaceScopePayload,
@@ -72,10 +67,8 @@ import type {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
-  fetchPairingRequests,
   fetchSettings,
   fetchWorkspaces,
-  runPairingAction,
 } from "@/lib/api";
 import {
   createRuntimeHost,
@@ -112,9 +105,6 @@ const SIDEBAR_RAIL_WIDTH = 56;
 const MOBILE_SIDEBAR_WIDTH = `min(${SIDEBAR_WIDTH}px, calc(100vw - 0.75rem))`;
 const TOKEN_REFRESH_MARGIN_MS = 30_000;
 const TOKEN_REFRESH_MIN_DELAY_MS = 5_000;
-const PAIRING_POLL_INTERVAL_MS = 5_000;
-const PAIRING_IDLE_POLL_INTERVAL_MS = 15_000;
-const PAIRING_DISMISS_SNOOZE_MS = 30_000;
 type ShellView = "chat" | "settings" | "apps" | "automations" | "skills";
 type ShellRoute = {
   view: ShellView;
@@ -163,7 +153,6 @@ const SETTINGS_SECTION_KEYS: SettingsSectionKey[] = [
   "image",
   "voice",
   "browser",
-  "channels",
   "apps",
   "automations",
   "skills",
@@ -517,294 +506,6 @@ function HostChrome({
   );
 }
 
-function PairingCodePopup({
-  requests,
-  total,
-  busyCode,
-  error,
-  onApprove,
-  onDismiss,
-}: {
-  requests: PairingRequestInfo[];
-  total: number;
-  busyCode: string | null;
-  error: string | null;
-  onApprove: (code: string) => void;
-  onDismiss: (code: string) => void;
-}) {
-  const { t } = useTranslation();
-  const [value, setValue] = useState("");
-  const normalizedCode = normalizePairingCode(value);
-  const matchedRequest = useMemo(
-    () => requests.find((request) => request.code === normalizedCode) ?? null,
-    [normalizedCode, requests],
-  );
-  const firstRequest = requests[0] ?? null;
-  const displayRequest = matchedRequest ?? firstRequest;
-  const expires = formatPairingExpiry(firstRequest?.expires_in_seconds);
-  const isCompleteCode = normalizedCode.length === 9;
-  const showNoMatch = isCompleteCode && !matchedRequest && !busyCode;
-
-  useEffect(() => {
-    if (!matchedRequest || busyCode) return;
-    onApprove(matchedRequest.code);
-  }, [busyCode, matchedRequest, onApprove]);
-
-  useEffect(() => {
-    if (!requests.length) setValue("");
-  }, [requests.length]);
-
-  if (!firstRequest) return null;
-
-  return (
-    <div
-      role="dialog"
-      aria-live="polite"
-      aria-label={t("app.pairing.title", { defaultValue: "Pair a chat user" })}
-      className={cn(
-        "fixed right-4 top-[calc(0.75rem+env(safe-area-inset-top))] z-[70]",
-        "w-[min(calc(100vw-2rem),24rem)] rounded-modal",
-        floatingSurfaceElevationClassName,
-        "p-4",
-        "animate-in fade-in-0 slide-in-from-top-2 duration-200",
-      )}
-    >
-      <div className="flex items-start gap-3">
-        <PairingChannelBadge channel={displayRequest.channel} />
-        <div className="min-w-0 flex-1">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-[15px] font-semibold tracking-[-0.01em]">
-                {t("app.pairing.title", { defaultValue: "Pair a chat user" })}
-              </p>
-              <p className="mt-1 text-[13px] leading-5 text-muted-foreground">
-                {t("app.pairing.description", {
-                  defaultValue: "Enter the pairing code shown in the chat.",
-                })}
-              </p>
-            </div>
-            <button
-              type="button"
-              aria-label={t("common.close", { defaultValue: "Close" })}
-              onClick={() => onDismiss(firstRequest.code)}
-              className="rounded-full p-1 text-muted-foreground transition hover:bg-muted hover:text-foreground"
-            >
-              <X className="h-4 w-4" aria-hidden />
-            </button>
-          </div>
-
-          <label className="mt-4 block text-[12.5px] font-medium text-foreground">
-            {t("app.pairing.code", { defaultValue: "Pairing code" })}
-          </label>
-          <PairingCodeSlots
-            value={value}
-            disabled={Boolean(busyCode)}
-            matched={Boolean(matchedRequest)}
-            invalid={showNoMatch}
-            ariaLabel={t("app.pairing.code", { defaultValue: "Pairing code" })}
-            onChange={(next) => setValue(formatPairingCodeInput(next))}
-          />
-
-          <div className="mt-3 flex items-center justify-between gap-3 text-[12.5px] text-muted-foreground">
-            <span>
-              {matchedRequest
-                ? t("app.pairing.matched", {
-                    defaultValue: "Matched {{channel}}. Connecting...",
-                    channel: channelLabel(matchedRequest.channel),
-                  })
-                : t("app.pairing.expiresInline", {
-                    defaultValue: "Code expires {{expires}}.",
-                    expires,
-                  })}
-            </span>
-            {total > 1 ? (
-              <span className="shrink-0">
-                {t("app.pairing.queueCount", {
-                  defaultValue: "{{count}} pending",
-                  count: total,
-                })}
-              </span>
-            ) : null}
-          </div>
-
-          {showNoMatch ? (
-            <p className="mt-2 text-[12px] leading-5 text-destructive">
-              {t("app.pairing.noMatch", {
-                defaultValue: "No pending request matches this code.",
-              })}
-            </p>
-          ) : null}
-
-          {error ? (
-            <p className="mt-2 text-[12px] leading-5 text-destructive">{error}</p>
-          ) : null}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function PairingChannelBadge({ channel }: { channel: string }) {
-  const presentation = pairingChannelPresentation(channel);
-  const initials = presentation.initials;
-  const color = presentation.color;
-  const logoUrls = useMemo(
-    () => logoFallbackUrls(presentation?.logoUrl),
-    [presentation?.logoUrl],
-  );
-  const { logoUrl, onLogoError, onLogoLoad } = useLogoFallback(logoUrls);
-
-  return (
-    <div
-      className="mt-0.5 grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-2xl border bg-background shadow-sm"
-      style={{
-        borderColor: `${color}30`,
-        boxShadow: `inset 0 0 0 1px ${color}14, 0 1px 2px rgba(15,23,42,0.06)`,
-      }}
-      aria-hidden
-    >
-      {logoUrl ? (
-        <img
-          src={logoUrl}
-          alt=""
-          decoding="async"
-          loading="lazy"
-          className="h-6 w-6 object-contain"
-          onLoad={onLogoLoad}
-          onError={onLogoError}
-        />
-      ) : presentation ? (
-        <span className="text-[11px] font-bold tracking-[-0.02em]" style={{ color }}>
-          {initials}
-        </span>
-      ) : (
-        <ShieldCheck className="h-5 w-5" style={{ color }} />
-      )}
-    </div>
-  );
-}
-
-function PairingCodeSlots({
-  value,
-  disabled,
-  matched,
-  invalid,
-  ariaLabel,
-  onChange,
-}: {
-  value: string;
-  disabled: boolean;
-  matched: boolean;
-  invalid: boolean;
-  ariaLabel: string;
-  onChange: (value: string) => void;
-}) {
-  const inputRef = useRef<HTMLInputElement>(null);
-  const [focused, setFocused] = useState(false);
-  const compact = compactPairingCode(value);
-  const activeIndex = Math.min(compact.length, 7);
-  const slots = Array.from({ length: 8 }, (_, index) => compact[index] ?? "");
-  const renderSlot = (char: string, index: number) => {
-    const highlighted = focused && index === activeIndex && !matched && !invalid;
-    return (
-      <div
-        key={index}
-        className={cn(
-          "grid h-10 w-7 place-items-center rounded-xl border",
-          "bg-background/80 font-mono text-[16px] font-semibold uppercase",
-          "text-foreground shadow-[0_1px_1px_rgba(15,23,42,0.04)] transition",
-          matched
-            ? "border-emerald-500/45 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-            : invalid
-              ? "border-destructive/55 bg-destructive/5 text-destructive"
-              : highlighted
-                ? "border-foreground/30 bg-background text-foreground"
-                : char
-                  ? "border-border/80 bg-background text-foreground"
-                  : "border-border/55 bg-muted/35 text-muted-foreground",
-        )}
-      >
-        {char || " "}
-      </div>
-    );
-  };
-
-  return (
-    <div
-      className={cn(
-        "relative mt-2 rounded-2xl border border-transparent p-1",
-        "transition duration-150",
-        focused && !disabled ? "border-ring/20 bg-muted/35" : "bg-transparent",
-      )}
-      onClick={() => inputRef.current?.focus()}
-    >
-      <input
-        ref={inputRef}
-        value={value}
-        aria-label={ariaLabel}
-        inputMode="text"
-        autoCapitalize="characters"
-        autoComplete="off"
-        autoCorrect="off"
-        spellCheck={false}
-        maxLength={9}
-        disabled={disabled}
-        onFocus={() => setFocused(true)}
-        onBlur={() => setFocused(false)}
-        onChange={(event) => onChange(event.target.value)}
-        className="absolute inset-0 z-10 h-full w-full cursor-text opacity-0 disabled:cursor-default"
-      />
-      <div className="pointer-events-none flex items-center gap-1.5">
-        {slots.slice(0, 4).map((char, index) => renderSlot(char, index))}
-        <div className="mx-0.5 h-px w-2.5 rounded-full bg-muted-foreground/35" />
-        {slots.slice(4).map((char, index) => renderSlot(char, index + 4))}
-      </div>
-    </div>
-  );
-}
-
-function compactPairingCode(raw: string): string {
-  return raw.replace(/[^a-zA-Z0-9]/g, "").slice(0, 8).toUpperCase();
-}
-
-function formatPairingCodeInput(raw: string): string {
-  const compact = compactPairingCode(raw);
-  if (compact.length <= 4) return compact;
-  return `${compact.slice(0, 4)}-${compact.slice(4)}`;
-}
-
-function normalizePairingCode(raw: string): string {
-  return formatPairingCodeInput(raw);
-}
-
-function pairingChannelKey(channel: string): string {
-  const raw = channel.trim().toLowerCase();
-  if (!raw) return "";
-  return raw.split(/[.:]/)[0] ?? raw;
-}
-
-function channelLabel(channel: string): string {
-  return pairingChannelPresentation(channel).label;
-}
-
-function pairingChannelPresentation(channel: string) {
-  const key = pairingChannelKey(channel);
-  const plugin = channelUiPresentation(key);
-  return {
-    label: plugin?.displayName ?? channel,
-    initials: plugin?.initials ?? channel.slice(0, 2).toUpperCase(),
-    color: plugin?.color ?? "#10B981",
-    logoUrl: plugin?.logoUrl,
-  };
-}
-
-function formatPairingExpiry(seconds: number | null | undefined): string {
-  if (seconds == null) return "soon";
-  if (seconds <= 0) return "expired";
-  if (seconds < 60) return `${seconds}s`;
-  return `${Math.ceil(seconds / 60)} min`;
-}
-
 export default function App() {
   const { t } = useTranslation();
   const [state, setState] = useState<BootState>({ status: "loading" });
@@ -1090,18 +791,10 @@ function Shell({
   const restartSawDisconnectRef = useRef(false);
   const [restartToast, setRestartToast] = useState<string | null>(null);
   const [isRestarting, setIsRestarting] = useState(false);
-  const [pairingRequests, setPairingRequests] = useState<PairingRequestInfo[]>([]);
-  const [pairingBusyCode, setPairingBusyCode] = useState<string | null>(null);
-  const [pairingError, setPairingError] = useState<string | null>(null);
-  const pairingRefreshRef = useRef<Promise<number> | null>(null);
-  const [snoozedPairingCodes, setSnoozedPairingCodes] = useState<Map<string, number>>(
-    () => new Map(),
-  );
   const [runningChatIds, setRunningChatIds] = useState<Set<string>>(() => new Set());
   const [updatedChatIds, setUpdatedChatIds] = useState<Set<string>>(readSessionUpdateChatIds);
   const [workspaces, setWorkspaces] = useState<WorkspacesPayload | null>(null);
   const skills = useSkills(getToken);
-  const pageVisible = usePageVisibility();
   const [settingsSnapshot, setSettingsSnapshot] = useState<SettingsPayload | null>(null);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [draftWorkspaceScope, setDraftWorkspaceScope] =
@@ -1200,60 +893,6 @@ function Shell({
   useEffect(() => {
     writeSessionUpdateChatIds(updatedChatIds);
   }, [updatedChatIds]);
-
-  const refreshPairingRequests = useCallback((): Promise<number> => {
-    if (pairingRefreshRef.current) return pairingRefreshRef.current;
-
-    const request = (async () => {
-      try {
-        const payload = await fetchPairingRequests(getToken());
-        const requests = Array.isArray(payload.requests) ? payload.requests : [];
-        setPairingRequests(requests);
-        setSnoozedPairingCodes((current) => {
-          if (current.size === 0) return current;
-          const activeCodes = new Set(requests.map((request) => request.code));
-          const now = Date.now();
-          const next = new Map(
-            Array.from(current).filter(
-              ([code, snoozedUntil]) => activeCodes.has(code) && snoozedUntil > now,
-            ),
-          );
-          return next.size === current.size ? current : next;
-        });
-        return requests.length;
-      } catch {
-        // Pairing is an opportunistic WebUI affordance. The slash command path
-        // remains available if this polling request fails.
-        return 0;
-      }
-    })();
-    const clearRequest = () => {
-      if (pairingRefreshRef.current === request) pairingRefreshRef.current = null;
-    };
-    pairingRefreshRef.current = request;
-    void request.then(clearRequest, clearRequest);
-    return request;
-  }, [getToken]);
-
-  useEffect(() => {
-    if (!pageVisible) return undefined;
-
-    let disposed = false;
-    let timer: number | null = null;
-    const poll = async () => {
-      const requestCount = await refreshPairingRequests();
-      if (disposed) return;
-      timer = window.setTimeout(
-        () => void poll(),
-        requestCount > 0 ? PAIRING_POLL_INTERVAL_MS : PAIRING_IDLE_POLL_INTERVAL_MS,
-      );
-    };
-    void poll();
-    return () => {
-      disposed = true;
-      if (timer !== null) window.clearTimeout(timer);
-    };
-  }, [pageVisible, refreshPairingRequests]);
 
   const activeSession = useMemo<ChatSummary | null>(() => {
     if (!activeKey) return null;
@@ -2216,50 +1855,6 @@ function Shell({
     void onRequestDeleteMany([{ key, label }]);
   }, [onRequestDeleteMany]);
 
-  const visiblePairingRequests = useMemo(
-    () => {
-      const now = Date.now();
-      return pairingRequests.filter((request) => {
-        const snoozedUntil = snoozedPairingCodes.get(request.code);
-        return !snoozedUntil || snoozedUntil <= now;
-      });
-    },
-    [pairingRequests, snoozedPairingCodes],
-  );
-
-  const onPairingAction = useCallback(
-    async (action: "approve" | "deny", code: string) => {
-      setPairingBusyCode(code);
-      setPairingError(null);
-      try {
-        const payload = await runPairingAction(client, action, code);
-        setPairingRequests(Array.isArray(payload.requests) ? payload.requests : []);
-        setSnoozedPairingCodes((current) => {
-          if (!current.has(code)) return current;
-          const next = new Map(current);
-          next.delete(code);
-          return next;
-        });
-      } catch (e) {
-        setPairingError((e as Error).message);
-        void refreshPairingRequests();
-      } finally {
-        setPairingBusyCode(null);
-      }
-    },
-    [client, refreshPairingRequests],
-  );
-
-  const onDismissPairingRequest = useCallback((code: string) => {
-    setSnoozedPairingCodes((current) => {
-      const snoozedUntil = Date.now() + PAIRING_DISMISS_SNOOZE_MS;
-      if (current.get(code) === snoozedUntil) return current;
-      const next = new Map(current);
-      next.set(code, snoozedUntil);
-      return next;
-    });
-  }, []);
-
   const titleForSession = useCallback((session: ChatSummary) => (
     sidebarState.title_overrides[session.key]
     || session.title
@@ -2943,14 +2538,6 @@ function Shell({
             </div>
           </div>
         ) : null}
-        <PairingCodePopup
-          requests={visiblePairingRequests}
-          total={visiblePairingRequests.length}
-          busyCode={pairingBusyCode}
-          error={pairingError}
-          onApprove={(code) => void onPairingAction("approve", code)}
-          onDismiss={onDismissPairingRequest}
-        />
       </div>
     </ThemeProvider>
   );

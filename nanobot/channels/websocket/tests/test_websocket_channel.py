@@ -3710,11 +3710,10 @@ async def test_wrong_path_returns_404(bus: MagicMock) -> None:
         await server_task
 
 
-def test_registry_discovers_websocket_channel() -> None:
-    from nanobot.channels.registry import load_channel_class
+def test_manager_wires_the_websocket_transport() -> None:
+    from nanobot.channels.manager import WEBSOCKET_CHANNEL
 
-    cls = load_channel_class("websocket")
-    assert cls.name == "websocket"
+    assert WebSocketChannel.name == WEBSOCKET_CHANNEL
 
 
 @pytest.mark.asyncio

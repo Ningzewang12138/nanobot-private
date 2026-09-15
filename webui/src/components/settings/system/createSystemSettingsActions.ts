@@ -12,7 +12,6 @@ import type { SystemSettingsState } from "@/components/settings/system/useSystem
 import {
   cancelMcpOAuth,
   completeMcpOAuth,
-  disableNanobotFeature,
   enableNanobotFeature,
   fetchNanobotFeatures,
   fetchSettings,
@@ -202,7 +201,7 @@ export function createSystemSettingsActions({
   };
 
   const handleNanobotFeatureAction = async (
-    action: "enable" | "disable",
+    action: "enable",
     name: string,
     confirmed = false,
   ) => {
@@ -217,9 +216,7 @@ export function createSystemSettingsActions({
     setNanobotFeatureConfirm(null);
     setNanobotFeaturesError(null);
     try {
-      const payload = action === "enable"
-        ? await enableNanobotFeature(client, name)
-        : await disableNanobotFeature(client, name);
+      const payload = await enableNanobotFeature(client, name);
       setNanobotFeatures(payload);
       if (payload.requires_restart) {
         setPendingRestartSections((prev) => ({ ...prev, runtime: true }));

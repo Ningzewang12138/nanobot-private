@@ -31,6 +31,7 @@ __pycache__/
 *.egg
 .venv/
 venv/
+nanobot-venv/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/

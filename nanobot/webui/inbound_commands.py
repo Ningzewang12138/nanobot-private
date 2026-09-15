@@ -111,7 +111,6 @@ class WebUICommandTransport(Protocol):
         content: str,
         media: list[str] | None,
         metadata: dict[str, Any],
-        is_dm: bool,
         session_key: str | None,
         require_existing_session: bool,
     ) -> None: ...
@@ -672,7 +671,6 @@ class WebUICommandRouter:
                 content=dispatch_content,
                 media=media_paths or None,
                 metadata=metadata,
-                is_dm=False,
                 session_key=(
                     temporary_policy.session_key if temporary_policy is not None else None
                 ),

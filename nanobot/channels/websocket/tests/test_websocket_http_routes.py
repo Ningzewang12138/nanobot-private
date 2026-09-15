@@ -13,8 +13,6 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 
-from nanobot.bus.events import OutboundMessage
-from nanobot.channels.base import BaseChannel
 from nanobot.channels.websocket.runtime import WebSocketChannel, WebSocketConfig
 from nanobot.config.loader import load_config, save_config
 from nanobot.cron.service import CronService
@@ -36,24 +34,6 @@ _PORT = 29900
 @pytest.fixture(autouse=True)
 def _isolate_runtime_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("nanobot.config.paths.get_data_dir", lambda: tmp_path)
-
-
-class _MatrixChannel(BaseChannel):
-    name = "matrix"
-    display_name = "Matrix"
-
-    @classmethod
-    def default_config(cls) -> dict[str, Any]:
-        return {"enabled": False, "allowFrom": []}
-
-    async def start(self) -> None:
-        pass
-
-    async def stop(self) -> None:
-        pass
-
-    async def send(self, msg: OutboundMessage) -> None:
-        pass
 
 
 def _free_port() -> int:
@@ -80,8 +60,6 @@ def _make_handler(
     local_trigger_store: LocalTriggerStore | None = None,
     cron_pending_job_ids: Any | None = None,
     local_trigger_pending_ids: Any | None = None,
-    channel_feature_action: Any | None = None,
-    channel_runtime_status: Any | None = None,
     mcp_reload: Any | None = None,
     recovery_action: Any | None = None,
 ) -> GatewayServices:
@@ -101,8 +79,6 @@ def _make_handler(
         local_trigger_store=local_trigger_store,
         cron_pending_job_ids=cron_pending_job_ids,
         local_trigger_pending_ids=local_trigger_pending_ids,
-        channel_feature_action=channel_feature_action,
-        channel_runtime_status=channel_runtime_status,
         mcp_reload=mcp_reload,
         recovery_action=recovery_action,
     )
@@ -120,8 +96,6 @@ def _ch(
     local_trigger_store: LocalTriggerStore | None = None,
     cron_pending_job_ids: Any | None = None,
     local_trigger_pending_ids: Any | None = None,
-    channel_feature_action: Any | None = None,
-    channel_runtime_status: Any | None = None,
     mcp_reload: Any | None = None,
     recovery_action: Any | None = None,
     **extra: Any,
@@ -145,8 +119,6 @@ def _ch(
         local_trigger_store=local_trigger_store,
         cron_pending_job_ids=cron_pending_job_ids,
         local_trigger_pending_ids=local_trigger_pending_ids,
-        channel_feature_action=channel_feature_action,
-        channel_runtime_status=channel_runtime_status,
         mcp_reload=mcp_reload,
         recovery_action=recovery_action,
     )
@@ -178,41 +150,22 @@ def _seed_many(workspace: Path, keys: list[str]) -> SessionManager:
     return sm
 
 
-def _stub_matrix_feature(
+_FEATURE = "langfuse"
+
+
+def _stub_optional_feature(
     monkeypatch: pytest.MonkeyPatch,
     config_path: Path,
     *,
     deps: list[str] | None = None,
     installed: bool = True,
     install_calls: list[str] | None = None,
-    channels: list[str] | None = None,
 ) -> None:
-    from nanobot.channels.plugin import ChannelPlugin, load_channel_package
-
+    """Stub one optional dependency group so feature routes stay dependency-free."""
     monkeypatch.setattr("nanobot.config.loader._current_config_path", config_path)
-    requested = channels or ["matrix"]
-    matrix = ChannelPlugin(
-        name="matrix",
-        display_name="Matrix",
-        runtime=f"{__name__}:_MatrixChannel",
-        dependencies=("matrix-nio>=0.25.2",),
-    )
-    plugins = {"matrix": matrix}
-    if "websocket" in requested:
-        websocket = load_channel_package("websocket")
-        assert websocket is not None
-        plugins["websocket"] = websocket
-    monkeypatch.setattr(
-        "nanobot.channels.registry.discover_plugins",
-        lambda enabled_names=None: {
-            name: plugin
-            for name, plugin in plugins.items()
-            if enabled_names is None or name in enabled_names
-        },
-    )
     monkeypatch.setattr(
         "nanobot.optional_features.optional_dependency_groups",
-        lambda: {"matrix": deps if deps is not None else []},
+        lambda: {_FEATURE: deps if deps is not None else []},
     )
     monkeypatch.setattr("nanobot.optional_features.extra_installed", lambda _name, _deps: installed)
     if install_calls is not None:
@@ -1056,7 +1009,7 @@ async def test_nanobot_feature_routes_require_token_and_enable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config_path = tmp_path / "config.json"
-    _stub_matrix_feature(monkeypatch, config_path, channels=["matrix", "websocket"])
+    _stub_optional_feature(monkeypatch, config_path)
     channel = _ch(bus, session_manager=_seed_session(tmp_path), port=29916)
     server_task = asyncio.create_task(channel.start())
     try:
@@ -1072,180 +1025,30 @@ async def test_nanobot_feature_routes_require_token_and_enable(
         )
         assert catalog.status_code == 200
         features = {feature["name"]: feature for feature in catalog.json()["features"]}
-        assert features["matrix"]["status"] == "not_enabled"
-        assert features["websocket"]["enabled"] is True
-        assert features["websocket"]["ready"] is True
+        assert features[_FEATURE]["type"] == "feature"
+        assert features[_FEATURE]["enabled"] is True
 
         enabled = await _webui_mutate(
             channel,
             "settings.feature.enable",
-            {"name": "matrix"},
+            {"name": _FEATURE},
         )
         assert enabled.status_code == 200
         body = enabled.json()
-        assert body["last_action"]["message"] == "Enabled channel 'matrix'"
+        assert body["last_action"]["message"] == f"Enabled feature '{_FEATURE}'"
         assert body["restart_required_sections"] == ["runtime"]
 
-        disabled_websocket = await _webui_mutate(
+        unknown = await _webui_mutate(
             channel,
-            "settings.feature.disable",
-            {"name": "websocket"},
+            "settings.feature.enable",
+            {"name": "telegram"},
         )
-        assert disabled_websocket.status_code == 400
-        assert "cannot be disabled from WebUI" in disabled_websocket.text
-        assert "websocket" not in json.loads(config_path.read_text(encoding="utf-8"))["channels"]
-
-        disabled = await _webui_mutate(
-            channel,
-            "settings.feature.disable",
-            {"name": "matrix"},
-        )
-        assert disabled.status_code == 200
-        body = disabled.json()
-        assert body["last_action"]["message"] == "Disabled channel 'matrix'"
-        assert body["restart_required_sections"] == ["runtime"]
-        assert json.loads(config_path.read_text(encoding="utf-8"))["channels"]["matrix"][
-            "enabled"
-        ] is False
+        assert unknown.status_code == 404
     finally:
         await channel.stop()
         await server_task
 
 
-@pytest.mark.asyncio
-async def test_nanobot_feature_route_reports_live_channel_failure(
-    bus: MagicMock,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    config_path = tmp_path / "config.json"
-    config_path.write_text(
-        json.dumps({"channels": {"matrix": {"enabled": True}}}),
-        encoding="utf-8",
-    )
-    _stub_matrix_feature(monkeypatch, config_path, channels=["matrix", "websocket"])
-    channel = _ch(
-        bus,
-        session_manager=_seed_session(tmp_path),
-        port=29946,
-        channel_runtime_status=lambda: {
-            "websocket": {
-                "owner": "websocket",
-                "instance_id": "default",
-                "state": "running",
-                "running": True,
-            },
-            "matrix": {
-                "owner": "matrix",
-                "instance_id": "default",
-                "state": "failed",
-                "running": False,
-                "error": "Channel failed to start. Check gateway logs.",
-            },
-        },
-    )
-    server_task = asyncio.create_task(channel.start())
-    try:
-        token = channel.gateway.tokens.issue_api_token(300)
-        response = await _http_get(
-            "http://127.0.0.1:29946/api/settings/nanobot-features",
-            headers={"Authorization": f"Bearer {token}"},
-        )
-
-        assert response.status_code == 200
-        body = response.json()
-        matrix = next(feature for feature in body["features"] if feature["name"] == "matrix")
-        assert matrix["enabled"] is True
-        assert matrix["running"] is False
-        assert matrix["ready"] is False
-        assert matrix["runtime_status"] == "failed"
-        assert matrix["runtime_error"] == "Channel failed to start. Check gateway logs."
-        assert body["enabled_count"] == 1
-    finally:
-        await channel.stop()
-        await server_task
-
-
-@pytest.mark.asyncio
-async def test_pairing_routes_require_token_and_approve_or_deny(
-    bus: MagicMock,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    pending = [
-        {
-            "code": "ABCD-EFGH",
-            "channel": "feishu",
-            "sender_id": "ou_123",
-            "created_at": 1_000.0,
-            "expires_at": 1_600.0,
-        }
-    ]
-    approved: list[str] = []
-    denied: list[str] = []
-
-    monkeypatch.setattr("nanobot.webui.settings_routes.list_pending", lambda: list(pending))
-    monkeypatch.setattr(
-        "nanobot.webui.settings_routes.approve_code",
-        lambda code: approved.append(code) or ("feishu", "ou_123") if code == "ABCD-EFGH" else None,
-    )
-    monkeypatch.setattr(
-        "nanobot.webui.settings_routes.deny_code",
-        lambda code: denied.append(code) or code == "ABCD-EFGH",
-    )
-
-    channel = _ch(bus, session_manager=_seed_session(tmp_path), port=_free_port())
-    token = channel.gateway.tokens.issue_api_token(300)
-
-    denied_response = await channel.gateway.http.settings_routes.dispatch(
-        _LOCAL,
-        _FakeReq(path="/api/settings/pairing"),
-        "/api/settings/pairing",
-    )
-    assert denied_response is not None
-    assert denied_response.status_code == 401
-
-    auth = {"Authorization": f"Bearer {token}"}
-    listed = await channel.gateway.http.settings_routes.dispatch(
-        _LOCAL,
-        _FakeReq(auth, path="/api/settings/pairing"),
-        "/api/settings/pairing",
-    )
-    assert listed is not None
-    assert listed.status_code == 200
-    body = json.loads(listed.body.decode())
-    assert body["requests"][0]["code"] == "ABCD-EFGH"
-    assert body["requests"][0]["channel"] == "feishu"
-    assert body["requests"][0]["sender_id"] == "ou_123"
-    assert body["requests"][0]["created_at_ms"] == 1_000_000
-    assert body["requests"][0]["expires_at_ms"] == 1_600_000
-
-    approved_response = await _webui_mutate(
-        channel,
-        "settings.pairing.approve",
-        {"code": "ABCD-EFGH"},
-    )
-    assert approved_response.status_code == 200
-    body = approved_response.json()
-    assert body["last_action"]["action"] == "approve"
-    assert body["last_action"]["sender_id"] == "ou_123"
-    assert approved == ["ABCD-EFGH"]
-
-    denied_action = await _webui_mutate(
-        channel,
-        "settings.pairing.deny",
-        {"code": "ABCD-EFGH"},
-    )
-    assert denied_action.status_code == 200
-    assert denied_action.json()["last_action"]["action"] == "deny"
-    assert denied == ["ABCD-EFGH"]
-
-    missing_code = await _webui_mutate(
-        channel,
-        "settings.pairing.approve",
-    )
-    assert missing_code.status_code == 400
-    assert "Missing pairing code" in missing_code.text
 
 
 @pytest.mark.asyncio
@@ -1256,10 +1059,10 @@ async def test_nanobot_feature_remote_install_requires_opt_in(
 ) -> None:
     config_path = tmp_path / "config.json"
     install_calls: list[str] = []
-    _stub_matrix_feature(
+    _stub_optional_feature(
         monkeypatch,
         config_path,
-        deps=["matrix-nio>=0.25.2"],
+        deps=["langfuse>=3.0.0"],
         installed=False,
         install_calls=install_calls,
     )
@@ -1267,7 +1070,7 @@ async def test_nanobot_feature_remote_install_requires_opt_in(
     blocked = await _webui_mutate(
         channel,
         "settings.feature.enable",
-        {"name": "matrix"},
+        {"name": _FEATURE},
         connection=_REMOTE,
     )
 
@@ -1283,12 +1086,12 @@ async def test_nanobot_feature_remote_install_requires_opt_in(
     allowed = await _webui_mutate(
         channel,
         "settings.feature.enable",
-        {"name": "matrix"},
+        {"name": _FEATURE},
         connection=_REMOTE,
     )
 
     assert allowed.status_code == 200
-    assert install_calls == ["matrix"]
+    assert install_calls == [_FEATURE]
 
 
 @pytest.mark.asyncio
@@ -1299,10 +1102,10 @@ async def test_nanobot_feature_local_install_allowed_by_default(
 ) -> None:
     config_path = tmp_path / "config.json"
     install_calls: list[str] = []
-    _stub_matrix_feature(
+    _stub_optional_feature(
         monkeypatch,
         config_path,
-        deps=["matrix-nio>=0.25.2"],
+        deps=["langfuse>=3.0.0"],
         installed=False,
         install_calls=install_calls,
     )
@@ -1310,516 +1113,13 @@ async def test_nanobot_feature_local_install_allowed_by_default(
     response = await _webui_mutate(
         channel,
         "settings.feature.enable",
-        {"name": "matrix"},
+        {"name": _FEATURE},
     )
 
     assert response.status_code == 200
-    assert install_calls == ["matrix"]
-    assert json.loads(config_path.read_text(encoding="utf-8"))["channels"]["matrix"][
-        "enabled"
-    ] is True
+    assert install_calls == [_FEATURE]
 
 
-@pytest.mark.asyncio
-async def test_nanobot_feature_channel_action_can_apply_without_restart(
-    bus: MagicMock,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    config_path = tmp_path / "config.json"
-    _stub_matrix_feature(monkeypatch, config_path, deps=["matrix-nio>=0.25.2"])
-    calls: list[tuple[str, str, str | None]] = []
-
-    async def channel_feature_action(
-        action: str,
-        name: str,
-        instance_id: str | None,
-    ) -> dict[str, Any]:
-        calls.append((action, name, instance_id))
-        return {
-            "handled": True,
-            "ok": True,
-            "requires_restart": False,
-            "message": "Matrix channel applied without restart.",
-        }
-
-    channel = _ch(
-        bus,
-        session_manager=_seed_session(tmp_path),
-        port=_free_port(),
-        channel_feature_action=channel_feature_action,
-    )
-    response = await _webui_mutate(
-        channel,
-        "settings.feature.enable",
-        {"name": "matrix"},
-    )
-
-    assert response.status_code == 200
-    body = response.json()
-    assert calls == [("enable", "matrix", None)]
-    assert body["requires_restart"] is False
-    assert body["restart_required_sections"] == []
-    assert body["last_action"]["hot_reload"] is True
-    assert body["last_action"]["message"].endswith("Matrix channel applied without restart.")
-
-
-@pytest.mark.asyncio
-async def test_channel_connect_runtime_import_error_is_not_reported_as_unsupported(
-    bus: MagicMock,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class BrokenConnector:
-        async def handle(self, _action: str, _query: dict[str, list[str]]) -> dict[str, Any]:
-            raise ImportError("missing optional sdk")
-
-    class FakePlugin:
-        @staticmethod
-        def load_connector() -> BrokenConnector:
-            return BrokenConnector()
-
-    monkeypatch.setattr(
-        "nanobot.webui.settings_routes.load_channel_plugin",
-        lambda _name: FakePlugin(),
-    )
-    channel = _ch(bus, session_manager=_seed_session(tmp_path), port=_free_port())
-    response = await _webui_mutate(
-        channel,
-        "settings.channel.connect.start",
-        {"channel": "fake"},
-    )
-
-    assert response.status_code == 500
-    assert "failed to start fake connection" in response.text
-
-
-@pytest.mark.asyncio
-async def test_feishu_connect_routes_write_config_and_hot_reload(
-    bus: MagicMock,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from nanobot.channels.feishu import runtime as feishu_module
-    from nanobot.config import loader
-    from nanobot.config.schema import Config
-
-    config_path = tmp_path / "config.json"
-    loader.save_config(Config(), config_path)
-    monkeypatch.setattr(loader, "_current_config_path", config_path)
-    monkeypatch.setattr(feishu_module, "_init_registration", lambda _domain: None)
-    monkeypatch.setattr(
-        feishu_module,
-        "_begin_registration",
-        lambda _domain: {
-            "device_code": "device",
-            "qr_url": "https://accounts.feishu.cn/login?device_code=device",
-            "interval": 2,
-            "expire_in": 600,
-        },
-    )
-    monkeypatch.setattr(
-        feishu_module,
-        "poll_registration_once",
-        lambda *, device_code, domain: {
-            "status": "succeeded",
-            "app_id": "cli_app",
-            "app_secret": "secret",
-            "domain": "feishu",
-        },
-    )
-    monkeypatch.setattr(
-        feishu_module,
-        "fetch_feishu_app_identity",
-        lambda app_id, app_secret, domain: {
-            "displayName": "Voraflare Bot",
-            "avatarUrl": "https://example.com/feishu.png",
-            "identityFetchedAt": "2026-07-06T00:00:00Z",
-        },
-    )
-    monkeypatch.setattr(
-        "nanobot.webui.settings_routes.nanobot_features_action",
-        lambda _action, _query, *, allow_install=True, config_path=None: {
-            "features": [{
-                "name": "feishu",
-                "display_name": "Feishu",
-                "type": "channel",
-                "enabled": True,
-                "installed": True,
-                "ready": True,
-                "status": "enabled",
-                "install_supported": True,
-                "requires_restart": True,
-            }],
-            "enabled_count": 1,
-            "requires_restart": True,
-            "last_action": {"ok": True, "message": "Enabled channel 'feishu'", "enabled": True},
-        },
-    )
-    calls: list[tuple[str, str, str]] = []
-
-    async def channel_feature_action(action: str, name: str, instance_id: str) -> dict[str, Any]:
-        calls.append((action, name, instance_id))
-        return {
-            "handled": True,
-            "ok": True,
-            "requires_restart": False,
-            "message": "Feishu channel applied without restart.",
-        }
-
-    channel = _ch(
-        bus,
-        session_manager=_seed_session(tmp_path),
-        port=_free_port(),
-        channel_feature_action=channel_feature_action,
-    )
-    started = await _webui_mutate(
-        channel,
-        "settings.channel.connect.start",
-        {"channel": "feishu", "domain": "feishu", "instance_id": "default"},
-    )
-
-    assert started.status_code == 200
-    start_body = started.json()
-    assert start_body["status"] == "pending"
-    assert start_body["instance_id"] == "default"
-    assert start_body["qr_url"].startswith("https://accounts.feishu.cn/")
-
-    polled = await _webui_mutate(
-        channel,
-        "settings.channel.connect.poll",
-        {"channel": "feishu", "session_id": start_body["session_id"]},
-    )
-
-    assert polled.status_code == 200
-    body = polled.json()
-    assert body["status"] == "succeeded"
-    assert body["instance_id"] == "default"
-    assert "app_secret" not in body
-    assert calls == [("enable", "feishu", "default")]
-    assert body["nanobot_features"]["requires_restart"] is False
-    data = json.loads(config_path.read_text(encoding="utf-8"))
-    assert data["channels"]["feishu"]["instances"][0]["id"] == "default"
-    assert data["channels"]["feishu"]["instances"][0]["appId"] == "cli_app"
-    assert data["channels"]["feishu"]["instances"][0]["appSecret"] == "secret"
-    assert data["channels"]["feishu"]["instances"][0]["enabled"] is True
-    assert data["channels"]["feishu"]["instances"][0]["displayName"] == "Voraflare Bot"
-    assert data["channels"]["feishu"]["instances"][0]["avatarUrl"] == "https://example.com/feishu.png"
-
-
-def test_feishu_connect_create_appends_instance(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from nanobot.channels.feishu import runtime as feishu_module
-    from nanobot.channels.feishu.connect import FeishuConnectStore
-    from nanobot.config import loader
-
-    config_path = tmp_path / "config.json"
-    config_path.write_text(
-        json.dumps({
-            "channels": {
-                "feishu": {
-                    "instances": [{
-                        "id": "default",
-                        "name": "nanobot",
-                        "enabled": True,
-                        "appId": "cli_default",
-                        "appSecret": "default-secret",
-                    }]
-                }
-            }
-        }),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(loader, "_current_config_path", config_path)
-    monkeypatch.setattr(feishu_module, "_init_registration", lambda _domain: None)
-    monkeypatch.setattr(
-        feishu_module,
-        "_begin_registration",
-        lambda _domain: {
-            "device_code": "device",
-            "qr_url": "https://accounts.feishu.cn/login?device_code=device",
-            "interval": 2,
-            "expire_in": 600,
-        },
-    )
-    monkeypatch.setattr(
-        feishu_module,
-        "poll_registration_once",
-        lambda *, device_code, domain: {
-            "status": "succeeded",
-            "app_id": "cli_new",
-            "app_secret": "new-secret",
-            "domain": "feishu",
-        },
-    )
-    monkeypatch.setattr(
-        feishu_module,
-        "fetch_feishu_app_identity",
-        lambda app_id, app_secret, domain: {
-            "displayName": f"Assistant {app_id}",
-            "avatarUrl": f"https://example.com/{app_id}.png",
-            "identityFetchedAt": "2026-07-06T00:00:00Z",
-        },
-    )
-
-    store = FeishuConnectStore()
-    started = store.start(mode="create")
-    polled = store.poll(started["session_id"])
-
-    assert polled["status"] == "succeeded"
-    assert polled["instance_id"] != "default"
-    data = json.loads(config_path.read_text(encoding="utf-8"))
-    instances = data["channels"]["feishu"]["instances"]
-    assert [item["id"] for item in instances] == ["default", polled["instance_id"]]
-    assert instances[0]["appId"] == "cli_default"
-    assert instances[1]["appId"] == "cli_new"
-    assert instances[0].get("displayName") is None
-    assert instances[1]["displayName"] == "Assistant cli_new"
-    assert instances[1]["avatarUrl"] == "https://example.com/cli_new.png"
-
-    duplicate_started = store.start(mode="create")
-    duplicate_polled = store.poll(duplicate_started["session_id"])
-    duplicate_instances = json.loads(config_path.read_text(encoding="utf-8"))[
-        "channels"
-    ]["feishu"]["instances"]
-
-    assert duplicate_polled["instance_id"] == polled["instance_id"]
-    assert len(duplicate_instances) == 2
-
-
-@pytest.mark.asyncio
-async def test_channel_configure_route_saves_discord_config_and_hot_reloads(
-    bus: MagicMock,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from nanobot.config import loader
-    from nanobot.config.schema import Config
-
-    config_path = tmp_path / "config.json"
-    loader.save_config(Config(), config_path)
-    monkeypatch.setattr(loader, "_current_config_path", config_path)
-
-    def fake_feature_action(
-        action: str,
-        query: dict[str, list[str]],
-        *,
-        allow_install: bool = True,
-        config_path: Path | None = None,
-    ) -> dict[str, Any]:
-        assert action == "enable"
-        assert query == {"name": ["discord"], "instance_id": ["default"]}
-        cfg = loader.load_config()
-        section = dict(getattr(cfg.channels, "discord", {}) or {})
-        section["enabled"] = True
-        setattr(cfg.channels, "discord", section)
-        loader.save_config(cfg)
-        return {
-            "features": [{
-                "name": "discord",
-                "display_name": "Discord",
-                "type": "channel",
-                "enabled": True,
-                "installed": True,
-                "ready": True,
-                "status": "enabled",
-                "install_supported": True,
-                "requires_restart": True,
-            }],
-            "enabled_count": 1,
-            "requires_restart": True,
-            "last_action": {"ok": True, "message": "Enabled channel 'discord'", "enabled": True},
-        }
-
-    monkeypatch.setattr("nanobot.webui.settings_routes.nanobot_features_action", fake_feature_action)
-    calls: list[tuple[str, str, str]] = []
-
-    async def channel_feature_action(action: str, name: str, instance_id: str) -> dict[str, Any]:
-        calls.append((action, name, instance_id))
-        cfg = loader.load_config()
-        assert getattr(cfg.channels, "discord")["token"] == "discord-token"
-        return {
-            "handled": True,
-            "ok": True,
-            "requires_restart": False,
-            "message": "Discord channel applied without restart.",
-        }
-
-    channel = _ch(
-        bus,
-        session_manager=_seed_session(tmp_path),
-        port=_free_port(),
-        channel_feature_action=channel_feature_action,
-    )
-    response = await _webui_mutate(
-        channel,
-        "settings.channel.configure",
-        {
-            "name": "discord",
-            "enable": True,
-            "values": {
-                "channels.discord.token": "discord-token",
-                "channels.discord.allowChannels": "123, 456",
-                "channels.discord.groupPolicy": "open",
-            },
-        },
-    )
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body["saved"] is True
-    assert body["name"] == "discord"
-    assert "discord-token" not in response.text
-    assert calls == [("enable", "discord", "default")]
-    assert body["nanobot_features"]["requires_restart"] is False
-    data = json.loads(config_path.read_text(encoding="utf-8"))
-    assert data["channels"]["discord"] == {
-        "token": "discord-token",
-        "allowChannels": ["123", "456"],
-        "groupPolicy": "open",
-        "enabled": True,
-    }
-
-
-@pytest.mark.asyncio
-async def test_channel_configure_route_preserves_existing_channel_values(
-    bus: MagicMock,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from nanobot.config import loader
-    from nanobot.config.schema import Config
-
-    config_path = tmp_path / "config.json"
-    config = Config()
-    setattr(
-        config.channels,
-        "discord",
-        {
-            "enabled": True,
-            "token": "old-discord-token",
-            "allowChannels": ["old-channel"],
-            "groupPolicy": "mention",
-            "customExtra": "keep-me",
-            "nested": {"value": 42},
-        },
-    )
-    loader.save_config(config, config_path)
-    monkeypatch.setattr(loader, "_current_config_path", config_path)
-
-    channel = _ch(bus, session_manager=_seed_session(tmp_path), port=_free_port())
-    response = await _webui_mutate(
-        channel,
-        "settings.channel.configure",
-        {
-            "name": "discord",
-            "values": {
-                "channels.discord.token": "",
-                "channels.discord.allowChannels": "new-channel",
-            },
-        },
-    )
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body["saved_keys"] == ["channels.discord.allowChannels"]
-    discord = next(
-        feature
-        for feature in body["nanobot_features"]["features"]
-        if feature["name"] == "discord"
-    )
-    assert discord["configured"] is True
-    assert discord["config_values"]["channels.discord.allowChannels"] == "new-channel"
-    data = json.loads(config_path.read_text(encoding="utf-8"))
-    assert data["channels"]["discord"] == {
-        "enabled": True,
-        "token": "old-discord-token",
-        "allowChannels": ["new-channel"],
-        "groupPolicy": "mention",
-        "customExtra": "keep-me",
-        "nested": {"value": 42},
-    }
-
-
-@pytest.mark.asyncio
-async def test_channel_configure_route_saves_matrix_device_id_without_replacing_token(
-    bus: MagicMock,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from nanobot.config import loader
-    from nanobot.config.schema import Config
-
-    config_path = tmp_path / "config.json"
-    config = Config()
-    setattr(
-        config.channels,
-        "matrix",
-        {
-            "enabled": False,
-            "homeserver": "https://matrix.example",
-            "userId": "@nanobot:matrix.example",
-            "accessToken": "saved-token",
-        },
-    )
-    loader.save_config(config, config_path)
-    monkeypatch.setattr(loader, "_current_config_path", config_path)
-
-    channel = _ch(bus, session_manager=_seed_session(tmp_path), port=_free_port())
-    response = await _webui_mutate(
-        channel,
-        "settings.channel.configure",
-        {
-            "name": "matrix",
-            "values": {
-                "channels.matrix.accessToken": "",
-                "channels.matrix.deviceId": "DEVICE-ID",
-            },
-        },
-    )
-
-    assert response.status_code == 200
-    data = json.loads(config_path.read_text(encoding="utf-8"))
-    assert data["channels"]["matrix"]["accessToken"] == "saved-token"
-    assert data["channels"]["matrix"]["deviceId"] == "DEVICE-ID"
-
-
-@pytest.mark.asyncio
-async def test_channel_configure_route_saves_mattermost_setup(
-    bus: MagicMock,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from nanobot.config import loader
-    from nanobot.config.schema import Config
-
-    config_path = tmp_path / "config.json"
-    loader.save_config(Config(), config_path)
-    monkeypatch.setattr(loader, "_current_config_path", config_path)
-
-    channel = _ch(bus, session_manager=_seed_session(tmp_path), port=_free_port())
-    response = await _webui_mutate(
-        channel,
-        "settings.channel.configure",
-        {
-            "name": "mattermost",
-            "values": {
-                "channels.mattermost.serverUrl": "https://chat.example.com",
-                "channels.mattermost.token": "mattermost-token",
-                "channels.mattermost.teamId": "platform",
-            },
-        },
-    )
-
-    assert response.status_code == 200
-    data = json.loads(config_path.read_text(encoding="utf-8"))
-    assert data["channels"]["mattermost"] == {
-        "serverUrl": "https://chat.example.com",
-        "token": "mattermost-token",
-        "teamId": "platform",
-    }
 
 
 @pytest.mark.asyncio
@@ -1830,10 +1130,10 @@ async def test_nanobot_feature_loopback_reverse_proxy_install_requires_opt_in(
 ) -> None:
     config_path = tmp_path / "config.json"
     install_calls: list[str] = []
-    _stub_matrix_feature(
+    _stub_optional_feature(
         monkeypatch,
         config_path,
-        deps=["matrix-nio>=0.25.2"],
+        deps=["langfuse>=3.0.0"],
         installed=False,
         install_calls=install_calls,
     )
@@ -1845,7 +1145,7 @@ async def test_nanobot_feature_loopback_reverse_proxy_install_requires_opt_in(
     blocked = await _webui_mutate(
         channel,
         "settings.feature.enable",
-        {"name": "matrix"},
+        {"name": _FEATURE},
         headers=forwarded_headers,
     )
 
@@ -1860,12 +1160,12 @@ async def test_nanobot_feature_loopback_reverse_proxy_install_requires_opt_in(
     allowed = await _webui_mutate(
         channel,
         "settings.feature.enable",
-        {"name": "matrix"},
+        {"name": _FEATURE},
         headers=forwarded_headers,
     )
 
     assert allowed.status_code == 200
-    assert install_calls == ["matrix"]
+    assert install_calls == [_FEATURE]
 
 
 @pytest.mark.asyncio
@@ -1876,10 +1176,10 @@ async def test_nanobot_feature_remote_enable_without_install_is_allowed(
 ) -> None:
     config_path = tmp_path / "config.json"
     install_calls: list[str] = []
-    _stub_matrix_feature(
+    _stub_optional_feature(
         monkeypatch,
         config_path,
-        deps=["matrix-nio>=0.25.2"],
+        deps=["langfuse>=3.0.0"],
         installed=True,
         install_calls=install_calls,
     )
@@ -1887,42 +1187,14 @@ async def test_nanobot_feature_remote_enable_without_install_is_allowed(
     response = await _webui_mutate(
         channel,
         "settings.feature.enable",
-        {"name": "matrix"},
+        {"name": _FEATURE},
         connection=_REMOTE,
     )
 
     assert response.status_code == 200
     assert install_calls == []
-    assert json.loads(config_path.read_text(encoding="utf-8"))["channels"]["matrix"][
-        "enabled"
-    ] is True
 
 
-@pytest.mark.asyncio
-async def test_nanobot_feature_remote_disable_does_not_need_install_policy(
-    bus: MagicMock,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    config_path = tmp_path / "config.json"
-    config_path.write_text(
-        json.dumps({"channels": {"matrix": {"enabled": True, "homeserver": "keep"}}}),
-        encoding="utf-8",
-    )
-    _stub_matrix_feature(monkeypatch, config_path, deps=["matrix-nio>=0.25.2"], installed=False)
-
-    channel = _ch(bus, session_manager=_seed_session(tmp_path), port=_free_port())
-    response = await _webui_mutate(
-        channel,
-        "settings.feature.disable",
-        {"name": "matrix"},
-        connection=_REMOTE,
-    )
-
-    assert response.status_code == 200
-    data = json.loads(config_path.read_text(encoding="utf-8"))
-    assert data["channels"]["matrix"]["enabled"] is False
-    assert data["channels"]["matrix"]["homeserver"] == "keep"
 
 
 @pytest.mark.asyncio

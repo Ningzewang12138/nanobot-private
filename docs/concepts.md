@@ -12,12 +12,12 @@ nanobot has one small core loop and several ways to enter it:
 |---|---|
 | Agent loop | Builds context, selects the session, calls the provider, runs tools, and publishes replies |
 | Providers | LLM backends such as OpenRouter, Anthropic, OpenAI, Bedrock, Ollama, vLLM, and other OpenAI-compatible APIs |
-| Channels | User-facing transports such as CLI, WebUI/WebSocket, Telegram, Discord, Slack, Feishu, WeChat, Email, Mattermost, and others |
+| Transports | The two user-facing surfaces: the terminal client and the WebUI/WebSocket listener |
 | Tools | Capabilities the model may call, including files, shell, web search/fetch, MCP, cron, image generation, and subagents |
 | Memory | Workspace files and session history that keep useful context across turns |
-| Gateway | Long-running process that connects enabled channels and serves the health endpoint |
+| Gateway | Long-running process that serves the WebUI transport and the health endpoint |
 
-The simplest path is `nanobot agent -m "Hello!"`: one inbound message goes through the agent loop and prints the reply in your terminal. The long-running path is `nanobot gateway`: channels receive messages from chat apps or the WebUI, publish them to the same agent loop, and send replies back to the originating channel.
+The simplest path is `nanobot agent -m "Hello!"`: one inbound message goes through the agent loop and prints the reply in your terminal. The long-running path is `nanobot gateway`: the WebSocket transport receives messages from the browser WebUI, publishes them to the same agent loop, and sends replies back to it.
 
 ## Config vs Workspace
 
@@ -25,7 +25,7 @@ The default instance lives under `~/.nanobot/`:
 
 | Path | Meaning |
 |---|---|
-| `~/.nanobot/config.json` | Instance configuration: providers, model defaults, channels, tools, gateway, API, and runtime options |
+| `~/.nanobot/config.json` | Instance configuration: providers, model defaults, transports, tools, gateway, API, and runtime options |
 | `~/.nanobot/workspace/` | Agent workspace: memory, heartbeat tasks, cron jobs, skills, and generated artifacts |
 | `~/.nanobot/sessions/<workspace-id>/` | Session history stored outside the agent-accessible workspace; the opaque ID follows workspace moves |
 
@@ -66,13 +66,13 @@ Most examples are partial snippets. Merge them into the existing file created by
 
 A normal turn follows this flow:
 
-1. A channel receives a user message and publishes it to the message bus.
-2. The agent loop chooses a session key and builds context from the effective project workspace, agent-owned profile/skills/memory, recent messages, channel metadata, and runtime settings.
+1. A transport receives a user message and publishes it to the message bus.
+2. The agent loop chooses a session key and builds context from the effective project workspace, agent-owned profile/skills/memory, recent messages, delivery metadata, and runtime settings.
 3. The provider receives the model request.
 4. If the model asks for tools, the runner executes them and feeds results back to the model.
-5. The final reply is saved to the session and sent back through the channel.
+5. The final reply is saved to the session and sent back through the originating transport.
 
-That flow is the same whether the message starts in the CLI, WebUI, Telegram, Discord, or another channel.
+That flow is the same whether the message starts in the CLI or the WebUI.
 
 ## CLI, Gateway, API, and WebUI
 
@@ -80,11 +80,11 @@ That flow is the same whether the message starts in the CLI, WebUI, Telegram, Di
 |---|---|---|
 | CLI one-shot | `nanobot agent -m "..."` | First-run checks, scripts, and quick local questions |
 | CLI interactive | `nanobot agent` | Terminal chat with persistent session history |
-| Gateway | `nanobot gateway` | Chat apps, WebUI, heartbeat, Dream, and long-running service mode |
+| Gateway | `nanobot gateway` | WebUI, heartbeat, Dream, and long-running service mode |
 | OpenAI-compatible API | `nanobot serve` | Programmatic access through `/v1/chat/completions` |
 | WebUI | `nanobot webui` | Prepare the local WebUI, start the gateway, and open the browser workbench |
 
-The WebUI launcher is the normal browser entry point. Underneath, the gateway keeps the WebSocket channel and other long-running services alive. The gateway health endpoint is on `gateway.port` (`18790` by default); the browser WebUI is served on `8765` by default, not by the health endpoint.
+The WebUI launcher is the normal browser entry point. Underneath, the gateway keeps the WebSocket transport and other long-running services alive. The gateway health endpoint is on `gateway.port` (`18790` by default); the browser WebUI is served on `8765` by default, not by the health endpoint.
 
 ## Provider and Model Selection
 
@@ -114,11 +114,11 @@ Pin the provider inside the preset when setting up for the first time. It is eas
 
 See [`providers.md`](./providers.md) for practical examples and [`configuration.md#providers`](./configuration.md#providers) for the full provider reference.
 
-## Channels and Sessions
+## Transports and Sessions
 
-Each channel maps inbound messages to a session key. That lets independent conversations keep separate history. The WebUI also supports multiple chats and workspace-scoped metadata for project workspaces.
+Each transport maps inbound messages to a session key. That lets independent conversations keep separate history. The WebUI also supports multiple chats and workspace-scoped metadata for project workspaces.
 
-`agents.defaults.unifiedSession` can intentionally share one session across channels for a single-user multi-device setup. Leave it off if you expect separate people, groups, channels, or projects to keep separate context.
+`agents.defaults.unifiedSession` can intentionally share one session across the terminal and the WebUI for a single-user multi-device setup. Leave it off if you expect separate projects to keep separate context.
 
 ## Memory, Sessions, and Dream
 
@@ -171,7 +171,7 @@ Tools are discovered automatically from built-in modules and plugin entry points
 - image generation;
 - subagents and runtime self-inspection.
 
-Security-sensitive controls live in [`configuration.md#security`](./configuration.md#security). For production or shared chat apps, also configure channel access controls such as `allowFrom`, pairing, or WebSocket tokens.
+Security-sensitive controls live in [`configuration.md#security`](./configuration.md#security). For a deployment reachable beyond localhost, also configure `channels.websocket.allowFrom` and a WebSocket token.
 
 ## Background Jobs
 
@@ -205,6 +205,5 @@ is marked failed rather than retried forever.
 |---|---|
 | First working install | [`quick-start.md`](./quick-start.md) |
 | Provider/model setup | [`providers.md`](./providers.md) |
-| Chat app setup | [`chat-apps.md`](./chat-apps.md) |
 | Complete config reference | [`configuration.md`](./configuration.md) |
 | Runtime debugging | [`troubleshooting.md`](./troubleshooting.md) |

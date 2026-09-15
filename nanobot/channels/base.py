@@ -1,4 +1,4 @@
-"""Base channel interface for chat platforms."""
+"""Base transport interface for nanobot's local clients."""
 
 from __future__ import annotations
 
@@ -10,20 +10,14 @@ from loguru import logger
 
 from nanobot.bus.events import InboundMessage, OutboundMessage
 from nanobot.bus.queue import MessageBus
-from nanobot.pairing import (
-    PAIRING_CODE_META_KEY,
-    format_pairing_reply,
-    generate_code,
-    is_approved,
-)
 
 
 class BaseChannel(ABC):
     """
-    Abstract base class for chat channel implementations.
+    Abstract base class for message transport implementations.
 
-    Each channel (Telegram, Discord, etc.) should implement this interface
-    to integrate with the nanobot message bus.
+    A transport (the local WebUI WebSocket listener) implements this
+    interface to integrate with the nanobot message bus.
     """
 
     name: str = "base"
@@ -58,18 +52,6 @@ class BaseChannel(ABC):
         except Exception:
             self.logger.exception("Audio transcription failed")
             return ""
-
-    async def login(self, force: bool = False) -> bool:
-        """
-        Perform channel-specific interactive login (e.g. QR code scan).
-
-        Args:
-            force: If True, ignore existing credentials and force re-authentication.
-
-        Returns True if already authenticated or login succeeds.
-        Override in subclasses that support interactive login.
-        """
-        return True
 
     @abstractmethod
     async def start(self) -> None:
@@ -161,9 +143,8 @@ class BaseChannel(ABC):
         """Stream a chunk of model reasoning/thinking content.
 
         Default is no-op. Channels with a native low-emphasis primitive
-        (Slack context block, Telegram expandable blockquote, Discord
-        subtext, WebUI italic bubble, ...) override to render reasoning
-        as a subordinate trace that updates in place as the model thinks.
+        (the WebUI italic bubble) override to render reasoning as a
+        subordinate trace that updates in place as the model thinks.
 
         Streaming contract mirrors :meth:`send_delta`: stateful implementations
         should key buffers by ``stream_id`` rather than only by ``chat_id``.
@@ -235,7 +216,7 @@ class BaseChannel(ABC):
         return bool(streaming) and type(self).send_delta is not BaseChannel.send_delta
 
     def is_allowed(self, sender_id: str) -> bool:
-        """Check sender permission: star > allowlist > pairing store > deny."""
+        """Check sender permission: star > allowlist > deny."""
         if isinstance(self.config, dict):
             config_mapping = cast(dict[str, Any], self.config)
             allow_list: Any = (
@@ -248,8 +229,6 @@ class BaseChannel(ABC):
         # allowFrom entries are opaque tokens — must match exactly.
         if str(sender_id) in allow_list:
             return True
-        if is_approved(self.name, str(sender_id)):
-            return True
         return False
 
     async def _handle_message(
@@ -260,7 +239,6 @@ class BaseChannel(ABC):
         media: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
         session_key: str | None = None,
-        is_dm: bool = False,
         authorization_id: str | None = None,
         require_existing_session: bool = False,
     ) -> None:
@@ -273,34 +251,11 @@ class BaseChannel(ABC):
         """
         permission_id = authorization_id if authorization_id is not None else sender_id
         if not self.is_allowed(permission_id):
-            if is_dm:
-                try:
-                    code = generate_code(self.name, str(sender_id))
-                except OSError:
-                    # Transient pairing-store I/O failure: skip the pairing
-                    # reply for this message rather than crash the handler.
-                    self.logger.warning(
-                        "Pairing store unavailable; dropping DM from {}", sender_id
-                    )
-                    return
-                await self.send(
-                    OutboundMessage(
-                        channel=self.name,
-                        chat_id=str(chat_id),
-                        content=format_pairing_reply(code),
-                        metadata={PAIRING_CODE_META_KEY: code},
-                    )
-                )
-                self.logger.info(
-                    "Sent pairing code {} to sender {} in chat {}",
-                    code, sender_id, chat_id,
-                )
-            else:
-                self.logger.warning(
-                    "Access denied for sender {}. "
-                    "Add them to allowFrom list in config to grant access.",
-                    sender_id,
-                )
+            self.logger.warning(
+                "Access denied for sender {}. "
+                "Add them to allowFrom list in config to grant access.",
+                sender_id,
+            )
             return
 
         meta = metadata or {}
@@ -325,15 +280,6 @@ class BaseChannel(ABC):
         """Return default config for onboard. Override in plugins to auto-populate config.json."""
         return {"enabled": False}
 
-    @classmethod
-    def refresh_feature_metadata(
-        cls,
-        config_path: Path,
-        *,
-        instance_id: str = "default",
-    ) -> bool:
-        """Refresh persisted display metadata after an explicit settings action."""
-        return False
 
     @property
     def is_running(self) -> bool:

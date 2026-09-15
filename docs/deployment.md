@@ -1,6 +1,6 @@
 # Deployment
 
-Use this page after `nanobot agent -m "Hello!"` works locally. Deployment keeps long-running surfaces online: WebUI, chat apps, heartbeat, Dream, cron jobs, and channel connections.
+Use this page after `nanobot agent -m "Hello!"` works locally. Deployment keeps long-running surfaces online: the WebUI, heartbeat, Dream, and cron jobs.
 
 ## Before You Deploy
 
@@ -12,7 +12,7 @@ Check these once before Render, Docker, systemd, or LaunchAgent:
 | `nanobot agent -m "Hello!"` works | Proves install, config, provider, model, and workspace writes before adding a service layer |
 | Secrets are in environment variables or protected config files | API keys, bot tokens, OAuth state, and chat credentials should not be world-readable |
 | The active config directory (including `sessions/`) and workspace are persistent | Sessions follow `--config`; memory, generated artifacts, and the workspace identity marker follow the workspace |
-| Channel access control is intentional | Use `allowFrom`, pairing, WebSocket `token`/`tokenIssueSecret`, or private test channels before exposing the bot |
+| WebUI access control is intentional | Set WebSocket `token` or `tokenIssueSecret` before exposing the listener beyond localhost |
 | Ports are planned | Gateway health defaults to local-only `127.0.0.1:18790`; WebUI/WebSocket defaults to `8765`; `nanobot serve` defaults to `8900` |
 | Logs are easy to reach | Use `docker compose logs`, `journalctl`, LaunchAgent log files, or `nanobot gateway --verbose` while diagnosing startup |
 
@@ -67,7 +67,7 @@ If deployment fails, open the service **Logs** page first. A missing model key f
 > Official Docker usage currently means building from this repository with the included `Dockerfile`. Docker Hub images under third-party namespaces are not maintained or verified by HKUDS/nanobot; do not mount API keys or bot tokens into them unless you trust the publisher.
 
 > [!IMPORTANT]
-> The gateway and WebSocket channel default to `host: "127.0.0.1"` in `config.json` (set in `nanobot/config/schema.py`). Docker `-p` port forwarding cannot reach a container's loopback interface, so for the host or LAN to reach the exposed ports you must set both binds to `0.0.0.0` in `~/.nanobot/config.json` before starting the container. To serve the bundled WebUI from Docker, bind the WebSocket channel externally and protect bootstrap with `tokenIssueSecret`:
+> The gateway and WebSocket transport default to `host: "127.0.0.1"` in `config.json` (set in `nanobot/config/schema.py`). Docker `-p` port forwarding cannot reach a container's loopback interface, so for the host or LAN to reach the exposed ports you must set both binds to `0.0.0.0` in `~/.nanobot/config.json` before starting the container. To serve the bundled WebUI from Docker, bind the WebSocket transport externally and protect bootstrap with `tokenIssueSecret`:
 >
 > ```json
 > {
@@ -82,7 +82,7 @@ If deployment fails, open the service **Logs** page first. A missing model key f
 > }
 > ```
 >
-> When the WebSocket `host` is `0.0.0.0`, the channel refuses to start unless `token`, `tokenIssueSecret`, or a fully configured `trustedProxyAuth` is also configured. See [`webui.md#lan-access`](./webui.md#lan-access) for details.
+> When the WebSocket `host` is `0.0.0.0`, the transport refuses to start unless `token`, `tokenIssueSecret`, or a fully configured `trustedProxyAuth` is also configured. See [`webui.md#lan-access`](./webui.md#lan-access) for details.
 > The gateway health route itself is intentionally minimal and unauthenticated. When the
 > container binds it to `0.0.0.0`, publish port `18790` to host loopback only; place any
 > remotely monitored health endpoint behind a firewall or reverse proxy. If another host
@@ -132,21 +132,10 @@ clients. Forwarded client headers do not establish proxy trust.
 
 ### Docker Compose
 
-The default image preinstalls WhatsApp dependencies. To bake other enabled
-channels into an image (recommended for deployments without PyPI access), pass
-a comma-separated `NANOBOT_CHANNELS` build argument:
-
-```bash
-NANOBOT_CHANNELS=telegram,slack docker compose build
-```
-
 The image keeps nanobot in a virtual environment owned by its built-in non-root
-runtime user (UID 1000). If an enabled channel was not preinstalled, gateway
-startup can therefore install its manifest-declared dependencies. Rebuilding
-with `NANOBOT_CHANNELS` keeps that installation reproducible instead of relying
-on the container's writable layer. If you override the container with a
-different `--user`, bake every enabled channel into the image because that UID
-is not guaranteed write access to the virtual environment.
+runtime user (UID 1000), so optional Python extras can still be installed at
+runtime. Bake the extras you need into the image with `NANOBOT_EXTRAS` for
+deployments without PyPI access.
 
 ```bash
 docker compose run --rm nanobot-cli onboard   # first-time setup
@@ -188,17 +177,14 @@ docker build -t nanobot .
 # Or preinstall a regular Python extra such as Bedrock support
 docker build --build-arg NANOBOT_EXTRAS=bedrock -t nanobot .
 
-# Or preinstall dependencies for a specific set of channels
-docker build --build-arg NANOBOT_CHANNELS=telegram,slack -t nanobot .
-
 # Initialize config (first time only)
 docker run -v ~/.nanobot:/home/nanobot/.nanobot --rm nanobot onboard
 
 # Edit config on host to add API keys
 vim ~/.nanobot/config.json
 
-# Run gateway (connects to enabled channels, e.g. Telegram/Discord/Mochat).
-# `-p 8765:8765` exposes the WebSocket channel / WebUI alongside the gateway
+# Run gateway.
+# `-p 8765:8765` exposes the WebSocket transport / WebUI alongside the gateway
 # health endpoint on 18790.
 docker run \
   --cap-drop ALL \
@@ -247,9 +233,9 @@ For a custom instance, pass the same config/workspace selector you use to run th
 ```bash
 nanobot gateway install-service \
   --manager systemd \
-  --name nanobot-telegram \
-  --config ~/.nanobot-telegram/config.json \
-  --workspace ~/.nanobot-telegram/workspace
+  --name nanobot-work \
+  --config ~/.nanobot-work/config.json \
+  --workspace ~/.nanobot-work/workspace
 ```
 
 Common operations:
@@ -293,9 +279,9 @@ For a custom instance:
 ```bash
 nanobot gateway install-service \
   --manager launchd \
-  --name nanobot-telegram \
-  --config ~/.nanobot-telegram/config.json \
-  --workspace ~/.nanobot-telegram/workspace
+  --name nanobot-work \
+  --config ~/.nanobot-work/config.json \
+  --workspace ~/.nanobot-work/workspace
 ```
 
 Common operations:

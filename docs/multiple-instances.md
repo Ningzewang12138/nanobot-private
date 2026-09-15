@@ -10,29 +10,29 @@ If you want each instance to have its own dedicated workspace from the start, pa
 
 ```bash
 # Create separate instance configs and workspaces
-nanobot onboard --config ~/.nanobot-telegram/config.json --workspace ~/.nanobot-telegram/workspace
-nanobot onboard --config ~/.nanobot-discord/config.json --workspace ~/.nanobot-discord/workspace
-nanobot onboard --config ~/.nanobot-feishu/config.json --workspace ~/.nanobot-feishu/workspace
+nanobot onboard --config ~/.nanobot-work/config.json --workspace ~/.nanobot-work/workspace
+nanobot onboard --config ~/.nanobot-research/config.json --workspace ~/.nanobot-research/workspace
+nanobot onboard --config ~/.nanobot-staging/config.json --workspace ~/.nanobot-staging/workspace
 ```
 
 **Configure each instance:**
 
-Edit `~/.nanobot-telegram/config.json`, `~/.nanobot-discord/config.json`, etc. with different channel settings. The workspace you passed during `onboard` is saved into each config as that instance's default workspace.
+Edit `~/.nanobot-work/config.json`, `~/.nanobot-research/config.json`, etc. with different models, tools, and WebUI ports. The workspace you passed during `onboard` is saved into each config as that instance's default workspace.
 
 **Run instances:**
 
 ```bash
 # Check one instance before starting it
-nanobot status --config ~/.nanobot-telegram/config.json
+nanobot status --config ~/.nanobot-work/config.json
 
-# Instance A - Telegram bot
-nanobot gateway --config ~/.nanobot-telegram/config.json
+# Instance A - work agent
+nanobot gateway --config ~/.nanobot-work/config.json
 
-# Instance B - Discord bot
-nanobot gateway --config ~/.nanobot-discord/config.json
+# Instance B - research agent
+nanobot gateway --config ~/.nanobot-research/config.json
 
-# Instance C - Feishu bot with custom port
-nanobot gateway --config ~/.nanobot-feishu/config.json --port 18792
+# Instance C - staging agent with custom port
+nanobot gateway --config ~/.nanobot-staging/config.json --port 18792
 ```
 
 ## Path Resolution
@@ -42,14 +42,14 @@ When using `--config`, nanobot derives its runtime data directory from the confi
 To open a CLI session against one of these instances locally:
 
 ```bash
-nanobot agent -c ~/.nanobot-telegram/config.json -m "Hello from Telegram instance"
-nanobot agent -c ~/.nanobot-discord/config.json -m "Hello from Discord instance"
+nanobot agent -c ~/.nanobot-work/config.json -m "Hello from the work instance"
+nanobot agent -c ~/.nanobot-research/config.json -m "Hello from the research instance"
 
 # Open the browser workbench for a specific instance
-nanobot webui -c ~/.nanobot-telegram/config.json
+nanobot webui -c ~/.nanobot-work/config.json
 
 # Optional one-off workspace override
-nanobot agent -c ~/.nanobot-telegram/config.json -w /tmp/nanobot-telegram-test
+nanobot agent -c ~/.nanobot-work/config.json -w /tmp/nanobot-work-test
 ```
 
 > Interactive `nanobot agent` and `nanobot webui` commands with the same `--config` and explicit `--workspace` selectors share one gateway instance. Different selectors produce isolated runtime state and processes. The one-shot and `--classic` agent paths remain direct local executions.
@@ -80,13 +80,13 @@ Example config fragment:
 {
   "agents": {
     "defaults": {
-      "workspace": "~/.nanobot-telegram/workspace"
+      "workspace": "~/.nanobot-work/workspace"
     }
   },
   "channels": {
-    "telegram": {
+    "websocket": {
       "enabled": true,
-      "token": "YOUR_TELEGRAM_BOT_TOKEN"
+      "port": 8766
     }
   },
   "gateway": {
@@ -101,9 +101,9 @@ The copied base config can keep using the same `modelPresets` and `agents.defaul
 Start separate instances:
 
 ```bash
-nanobot status --config ~/.nanobot-telegram/config.json
-nanobot gateway --config ~/.nanobot-telegram/config.json
-nanobot gateway --config ~/.nanobot-discord/config.json
+nanobot status --config ~/.nanobot-work/config.json
+nanobot gateway --config ~/.nanobot-work/config.json
+nanobot gateway --config ~/.nanobot-research/config.json
 ```
 
 Each gateway instance also exposes a lightweight HTTP health endpoint on `gateway.host:gateway.port`. By default, the gateway binds to `127.0.0.1`, so the endpoint stays local unless you explicitly set `gateway.host` to a public or LAN-facing address.
@@ -114,12 +114,12 @@ Each gateway instance also exposes a lightweight HTTP health endpoint on `gatewa
 Override workspace for one-off runs when needed:
 
 ```bash
-nanobot gateway --config ~/.nanobot-telegram/config.json --workspace /tmp/nanobot-telegram-test
+nanobot gateway --config ~/.nanobot-work/config.json --workspace /tmp/nanobot-work-test
 ```
 
 ## Common Use Cases
 
-- Run separate bots for Telegram, Discord, Feishu, and other platforms
+- Run separate agents for different projects, each with its own WebUI port
 - Keep testing and production instances isolated
 - Use different models or providers for different teams
 - Serve multiple tenants with separate configs and runtime data

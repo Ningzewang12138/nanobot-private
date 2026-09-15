@@ -93,7 +93,6 @@ def test_settings_payload_includes_versioned_docs(
     assert payload["docs"] == {
         "version": "0.2.3",
         "base_url": "https://nanobot.wiki/docs/0.2.3",
-        "chat_apps_url": "https://nanobot.wiki/docs/0.2.3/getting-started/chat-apps",
         "latest_url": "https://nanobot.wiki/docs/latest",
     }
 

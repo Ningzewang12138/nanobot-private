@@ -14,12 +14,10 @@ Use this page when you know what you want to run and need the command shape. For
 | Check readiness without calling a model | `nanobot status` | Summarizes config/workspace and validates the active provider/model configuration |
 | Send one test message | `nanobot -m "Hello!"` | First proof that install, config, provider, model, and workspace all work |
 | Chat in the terminal | `nanobot` | Interactive local chat; `nanobot agent` remains an explicit alias |
-| Run the gateway directly | `nanobot gateway` | Service/ops command for WebUI, chat apps, cron, and heartbeat |
+| Run the gateway directly | `nanobot gateway` | Service/ops command for WebUI, cron, and heartbeat |
 | Deliver a local trigger | `nanobot trigger <id> "message"` | Created first with `/trigger <name>` in the target chat/session |
 | Serve an OpenAI-compatible API | `nanobot serve` | Starts `/v1/chat/completions`, `/v1/models`, and `/health` |
-| Check chat channel setup | `nanobot channels status` | Useful before starting `nanobot gateway` |
-| Manage optional features | `nanobot plugins list` | Shows channels and optional capabilities you can turn on |
-| Log in to QR/OAuth-style channels | `nanobot channels login <channel>` | Used by channels such as WhatsApp and WeChat |
+| Manage optional features | `nanobot plugins list` | Shows the optional capabilities you can turn on |
 | Log in to OAuth model providers | `nanobot provider login <provider>` | Used by OpenAI Codex, xAI subscription, and GitHub Copilot providers |
 
 ## Global
@@ -88,7 +86,7 @@ follow the printed WebUI **Settings → Models** or `nanobot onboard --wizard` r
 |---|---|
 | `nanobot -m "Hello!"` | Send one message and exit |
 | `nanobot` | Start interactive terminal chat |
-| `nanobot --session <id>` | Use a WebSocket session key; add `--classic` for another channel |
+| `nanobot --session <id>` | Use a WebSocket session key |
 | `nanobot --workspace <path>` | Override workspace |
 | `nanobot --config <path>` | Use a specific config file |
 | `nanobot --classic` | Use the classic Python prompt instead of the native terminal UI |
@@ -127,7 +125,7 @@ Interactive mode uses nanobot's native TypeScript terminal UI. It talks to the s
 
 The default `--theme auto` mode paints first with the terminal's default background, probes the real foreground and background colors asynchronously, and follows supported live appearance changes. Use `--theme light` or `--theme dark` when a terminal or multiplexer does not report its colors reliably. The model preset and workspace access labels above the composer can be clicked to open their selectors; arrow keys, `Enter`, and `Esc` provide the same controls without a mouse. Access changes still pass through the gateway's local-trust and active-turn policy checks.
 
-`Enter` sends the current message. While nanobot is working, `Enter` sends immediately, `Tab` waits until the current response is finished, and `Option+Up` on macOS (`Alt+Up` on Windows/Linux) returns the latest waiting message to the composer. Press `Shift+Enter` to add a newline; `Ctrl+J` is the universal fallback when a terminal cannot distinguish modified Enter keys. `Alt+Enter` and `Ctrl+Enter` are also accepted when distinguishable. Use `Up`/`Down` at the composer edge to recall prompts from the current saved session. Large pastes appear as a compact placeholder in the composer but are sent unchanged. Type `/` to discover nanobot commands and terminal navigation in one palette, or type `@` to complete installed apps, configured MCP servers, and saved sessions. Use the arrow keys to choose an item and `Tab` to complete it. `/sessions` opens a searchable conversation picker, `/new-chat` preserves the current conversation and starts another one, and `/branch` forks from a completed reply. `/diff` opens a read-only unified diff for the newest turn; use `Left`/`Right` to switch edits and `Esc` to close it. The core `/new` command retains its cross-channel behavior and resets the current chat. `Ctrl+C` copies a selection, stops a running turn, clears a non-empty composer, or exits when idle. Use `PageUp`/`PageDown` to scroll, `Ctrl+Home`/`Ctrl+End` to jump to the transcript edges, and `Ctrl+O` to expand or collapse long tool traces. When you leave the bottom, the TUI shows a scrollbar and a `Ctrl+End` hint until you return. The footer reports provider token/cache usage when available. Selections copy through OSC 52 when the terminal supports it. The transcript reflows when the terminal is resized, and exiting restores the previous screen.
+`Enter` sends the current message. While nanobot is working, `Enter` sends immediately, `Tab` waits until the current response is finished, and `Option+Up` on macOS (`Alt+Up` on Windows/Linux) returns the latest waiting message to the composer. Press `Shift+Enter` to add a newline; `Ctrl+J` is the universal fallback when a terminal cannot distinguish modified Enter keys. `Alt+Enter` and `Ctrl+Enter` are also accepted when distinguishable. Use `Up`/`Down` at the composer edge to recall prompts from the current saved session. Large pastes appear as a compact placeholder in the composer but are sent unchanged. Type `/` to discover nanobot commands and terminal navigation in one palette, or type `@` to complete installed apps, configured MCP servers, and saved sessions. Use the arrow keys to choose an item and `Tab` to complete it. `/sessions` opens a searchable conversation picker, `/new-chat` preserves the current conversation and starts another one, and `/branch` forks from a completed reply. `/diff` opens a read-only unified diff for the newest turn; use `Left`/`Right` to switch edits and `Esc` to close it. The core `/new` command resets the current chat. `Ctrl+C` copies a selection, stops a running turn, clears a non-empty composer, or exits when idle. Use `PageUp`/`PageDown` to scroll, `Ctrl+Home`/`Ctrl+End` to jump to the transcript edges, and `Ctrl+O` to expand or collapse long tool traces. When you leave the bottom, the TUI shows a scrollbar and a `Ctrl+End` hint until you return. The footer reports provider token/cache usage when available. Selections copy through OSC 52 when the terminal supports it. The transcript reflows when the terminal is resized, and exiting restores the previous screen.
 
 Packaged releases fetch a version-matched, checksummed terminal archive for macOS (Apple Silicon and Intel), Linux (x64 and ARM64), or Windows x64 on first use. The cache keeps the executable together with its licenses, third-party notices, source offer, relinking instructions, and corresponding TUI source. Windows ARM64 currently falls back to the classic prompt because the Bun runtime disables the FFI required by OpenTUI on that platform. Set `NANOBOT_TUI_NO_DOWNLOAD=1` or pass `--classic` to keep the Python-only path. A local source install requires Bun and runs its own `tui/` source while the original checkout remains available; it never silently falls back to a release binary.
 
@@ -139,7 +137,7 @@ Interactive mode exits with `exit`, `quit`, `/exit`, `/quit`, `:q`, or `Ctrl+D`.
 
 | Command | Description |
 |---|---|
-| `nanobot webui` | Create config/workspace if needed, enable the local WebUI channel after confirmation, start the gateway, open `http://127.0.0.1:8765`, and follow new gateway logs |
+| `nanobot webui` | Create config/workspace if needed, enable the local WebUI transport after confirmation, start the gateway, open `http://127.0.0.1:8765`, and follow new gateway logs |
 | `nanobot webui --background` | Deprecated; prints the equivalent explicit `nanobot gateway --background` command and exits |
 | `nanobot webui --dev` | Start the gateway and Vite together at `http://127.0.0.1:5173`, with live frontend updates |
 | `nanobot webui --no-open` | Prepare and start the WebUI without opening a browser |
@@ -147,18 +145,18 @@ Interactive mode exits with `exit`, `quit`, `/exit`, `/quit`, `:q`, or `Ctrl+D`.
 | `nanobot webui --gateway-port <port>` | Override the gateway health port |
 | `nanobot webui --yes` | Apply safe localhost WebUI defaults without confirmation; configure provider credentials in **Settings → Models** |
 
-First-run WebUI setup binds to `127.0.0.1` by default. Use manual configuration and a WebUI password before exposing the WebSocket channel beyond localhost.
+First-run WebUI setup binds to `127.0.0.1` by default. Use manual configuration and a WebUI password before exposing the WebSocket transport beyond localhost.
 
 `--dev` is a foreground source-checkout workflow. Persistent gateway lifecycle is deliberately
 owned only by `nanobot gateway --background`; `nanobot webui --background` prints migration
 guidance instead of silently changing process ownership.
 It installs frontend dependencies when `webui/node_modules` is missing, proxies to the configured
-WebSocket channel port, and stops Vite when the launcher exits. The shared on-demand gateway stops
+WebSocket transport port, and stops Vite when the launcher exits. The shared on-demand gateway stops
 only when no other interactive client still holds it.
 
 ## Gateway
 
-`nanobot gateway` starts enabled chat channels, WebUI/WebSocket when configured, cron-backed system jobs, Dream, heartbeat, and the health endpoint. Most local browser users should start with `nanobot webui`; use `gateway` directly for service management, chat app operation, and advanced deployment. By default it runs in the foreground, which keeps existing scripts and terminal workflows unchanged. Use `--background` when you want a local macOS, Linux, or Windows process that you can manage from the CLI.
+`nanobot gateway` starts the WebUI/WebSocket transport when configured, cron-backed system jobs, Dream, heartbeat, and the health endpoint. Most local browser users should start with `nanobot webui`; use `gateway` directly for service management and advanced deployment. By default it runs in the foreground, which keeps existing scripts and terminal workflows unchanged. Use `--background` when you want a local macOS, Linux, or Windows process that you can manage from the CLI.
 
 | Command | Description |
 |---|---|
@@ -197,7 +195,7 @@ Default health endpoint:
 http://127.0.0.1:18790/health
 ```
 
-The bundled WebUI is served by the WebSocket channel, usually on port `8765`, not by the gateway health endpoint.
+The bundled WebUI is served by the WebSocket transport, usually on port `8765`, not by the gateway health endpoint.
 
 ## Local Triggers
 
@@ -284,33 +282,10 @@ Shows the config path, workspace path, active model, and provider summary withou
 | `nanobot status --config <path>` | Inspect a specific config |
 | `nanobot status --config <path> --workspace <path>` | Inspect a specific config with a workspace override |
 
-## Channels
-
-| Command | Description |
-|---|---|
-| `nanobot channels status` | Show configured channel status |
-| `nanobot channels status --config <path>` | Show channel status for a specific config |
-| `nanobot channels login <channel>` | Run interactive login for supported channels |
-| `nanobot channels login <channel> --force` | Re-authenticate even if credentials already exist |
-| `nanobot channels login <channel> --config <path>` | Use a specific config file |
-| `nanobot plugins list --config <path>` | Show plugin/channel enabled state for a specific config |
-
-Examples:
-
-```bash
-nanobot channels login whatsapp
-nanobot channels login weixin
-nanobot channels status
-```
-
-See [`chat-apps.md`](./chat-apps.md) for channel-specific setup.
-
 ## Optional Features
 
-Use these commands when you want nanobot to add or remove a built-in capability
-without hand-editing JSON. Enabling may install the support package first.
-Disabling is for channels such as Telegram, Matrix, or Slack; it keeps your
-saved settings and turns the channel off.
+Use these commands when you want nanobot to add a built-in capability without
+hand-editing JSON. Enabling may install the support package first.
 
 The `plugins` command name is retained for compatibility, but these entries are
 nanobot runtime support packages, not the user-invokable tools shown in WebUI
@@ -323,17 +298,14 @@ Apps. They cannot be attached to a chat turn with `@`.
 | `bedrock` | AWS Bedrock model provider support |
 | `langfuse` | Langfuse tracing support for OpenAI-compatible providers |
 | `olostep` | Olostep web search provider support |
-| A channel name such as `telegram` or `slack` | The connector package and saved channel enablement |
 
 | Command | Description |
 |---|---|
-| `nanobot plugins list` | Show available channels and optional capabilities |
-| `nanobot plugins enable <name>` | Install missing support and enable the feature or channel |
+| `nanobot plugins list` | Show the optional capabilities you can turn on |
+| `nanobot plugins enable <name>` | Install missing support and enable the feature |
 | `nanobot plugins enable <name> --logs` | Show package install logs while enabling |
-| `nanobot plugins disable <channel>` | Turn off a channel without deleting its saved settings |
 | `nanobot plugins list --config <path>` | Read a specific config file |
 | `nanobot plugins enable <name> --config <path>` | Update a specific config file |
-| `nanobot plugins disable <channel> --config <path>` | Turn off a channel in a specific config file |
 
 Document and PDF reading are included in the standard installation. The old
 `nanobot plugins enable documents` and `nanobot plugins enable pdf` commands
@@ -360,4 +332,4 @@ nanobot status
 nanobot agent -m "Hello!"
 ```
 
-If these fail, use [`troubleshooting.md`](./troubleshooting.md) before debugging WebUI, chat apps, Docker, systemd, or SDK integrations.
+If these fail, use [`troubleshooting.md`](./troubleshooting.md) before debugging the WebUI, Docker, systemd, or SDK integrations.

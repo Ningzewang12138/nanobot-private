@@ -23,7 +23,7 @@ _BOT_SUFFIX_RE = re.compile(r"^[A-Za-z0-9_]+$")
 def normalize_command_text(text: str) -> str:
     """Normalize slash-command transport variants before routing.
 
-    Telegram and Discord-style command dispatch can produce ``/cmd@bot args``.
+    Bot-style command dispatch can produce ``/cmd@bot args``.
     The bot suffix belongs to the transport, not the command name, so strip it
     once at the router boundary while preserving user arguments verbatim.
     """

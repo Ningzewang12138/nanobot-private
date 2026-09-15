@@ -1,11 +1,11 @@
-"""Channel manager for coordinating chat channels."""
+"""Runtime manager for the local WebUI (WebSocket) transport."""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import inspect
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -24,15 +24,7 @@ from nanobot.bus.outbound_events import (
     replace_outbound_event,
 )
 from nanobot.bus.queue import MessageBus
-from nanobot.channels._setup import channel_setup_spec
 from nanobot.channels.base import BaseChannel
-from nanobot.channels.contracts import (
-    channel_default_config,
-    channel_instance_specs,
-    channel_runtime_name,
-    resolve_channel_action_target,
-)
-from nanobot.channels.registry import channel_default_enabled
 from nanobot.config.schema import Config
 from nanobot.utils.restart import (
     RestartNotice,
@@ -56,6 +48,8 @@ def _default_webui_dist() -> Path | None:
     return candidate if candidate.is_dir() else None
 
 
+WEBSOCKET_CHANNEL = "websocket"
+
 # Retry delays for message sending (exponential backoff: 1s, 2s, 4s)
 _SEND_RETRY_DELAYS = (1, 2, 4)
 _RESTART_NOTICE_START_TIMEOUT_S = 30.0
@@ -67,24 +61,10 @@ _BOOL_CAMEL_ALIASES: dict[str, str] = {
     "show_reasoning": "showReasoning",
 }
 
-def _default_channel_config(name: str) -> dict[str, Any] | None:
-    from nanobot.channels.registry import load_channel_plugin
-
-    plugin = load_channel_plugin(name)
-    if not plugin.default_enabled:
-        return None
-    return channel_default_config(plugin)
 
 
 class ChannelManager:
-    """
-    Manages chat channels and coordinates message routing.
-
-    Responsibilities:
-    - Initialize enabled channels (Telegram, WhatsApp, etc.)
-    - Start/stop channels
-    - Route outbound messages
-    """
+    """Manage the local WebUI transport and route its outbound messages."""
 
     def __init__(
         self,
@@ -131,8 +111,6 @@ class ChannelManager:
         self._webui_skill_state_action = webui_skill_state_action
         self._webui_recovery_action = webui_recovery_action
         self.channels: dict[str, BaseChannel] = {}
-        self._channel_owners: dict[str, str] = {}
-        self._channel_runtime_specs: dict[str, tuple[str, str]] = {}
         self._channel_errors: dict[str, str] = {}
         self._channel_tasks: dict[str, asyncio.Task[None]] = {}
         self._dispatch_task: asyncio.Task[None] | None = None
@@ -141,38 +119,34 @@ class ChannelManager:
 
         self._init_channels()
 
-    def _channel_section(
-        self,
-        name: str,
-        *,
-        config: Config | None = None,
-        default_sections: dict[str, Any] | None = None,
-        default_enabled: bool | None = None,
-    ) -> Any:
-        config = config or self.config
-        section = getattr(config.channels, name, None)
-        if default_enabled is None:
-            default_enabled = channel_default_enabled(name)
-        if section is not None or not default_enabled:
-            return section
-        if default_sections is None:
-            return _default_channel_config(name)
-        if name not in default_sections:
-            default = _default_channel_config(name)
-            if default is not None:
-                default_sections[name] = default
-        return default_sections.get(name)
+
+    def _websocket_section(self) -> Any:
+        """Return the saved WebSocket transport config, or its built-in default."""
+        section = getattr(self.config.channels, WEBSOCKET_CHANNEL, None)
+        return {"enabled": True} if section is None else section
+
+    def _init_channels(self) -> None:
+        """Build the single local WebUI transport this runtime exposes."""
+        from nanobot.channels.websocket.runtime import WebSocketChannel
+
+        try:
+            channel = self._build_channel(WebSocketChannel, self._websocket_section())
+        except Exception as exc:
+            self._channel_errors[WEBSOCKET_CHANNEL] = (
+                "WebUI transport could not be started. Check gateway logs."
+            )
+            logger.warning("WebUI transport not available: {}", exc)
+            return
+        self.channels[WEBSOCKET_CHANNEL] = channel
+        logger.info("{} channel enabled", channel.display_name)
 
     def _build_channel(
         self,
-        name: str,
         cls: type[BaseChannel],
         section: Any,
-        *,
-        runtime_name: str | None = None,
     ) -> BaseChannel:
         kwargs: dict[str, Any] = {}
-        if cls.name == "websocket":
+        if cls.name == WEBSOCKET_CHANNEL:
             from nanobot.channels.websocket.runtime import WebSocketConfig
             from nanobot.webui.gateway_services import build_gateway_services
 
@@ -196,8 +170,6 @@ class ChannelManager:
                 local_trigger_store=self._local_trigger_store,
                 cron_pending_job_ids=self._webui_cron_pending_job_ids,
                 local_trigger_pending_ids=self._webui_local_trigger_pending_ids,
-                channel_feature_action=self.apply_channel_feature_action,
-                channel_runtime_status=self.get_status,
                 mcp_runtime_status=self._webui_mcp_runtime_status,
                 mcp_reload=self._webui_mcp_reload,
                 skill_state_action=self._webui_skill_state_action,
@@ -206,8 +178,6 @@ class ChannelManager:
             )
             kwargs["gateway"] = gateway
         channel = cls(section, self.bus, **kwargs)
-        if runtime_name and runtime_name != channel.name:
-            channel.name = runtime_name
         progress_default, tool_hints_default = channel.progress_transport_defaults() or (
             self.config.channels.send_progress,
             self.config.channels.send_tool_hints,
@@ -222,119 +192,6 @@ class ChannelManager:
             section, "show_reasoning", self.config.channels.show_reasoning,
         )
         return channel
-
-    def _init_channels(self) -> None:
-        """Initialize enabled runtimes from dependency-free channel descriptors."""
-        from nanobot.channels.registry import discover_plugins
-        from nanobot.optional_features import ensure_enabled_channel_dependencies
-
-        plugins = discover_plugins()
-        default_sections: dict[str, Any] = {}
-        activations: dict[str, tuple[Any, list[tuple[str, Any]]]] = {}
-        enabled_names: set[str] = set()
-        for name, plugin in plugins.items():
-            section = self._channel_section(
-                name,
-                default_sections=default_sections,
-                default_enabled=plugin.default_enabled,
-            )
-            if section is None:
-                continue
-            try:
-                channel_setup_spec(name, plugin=plugin)
-                specs = channel_instance_specs(plugin, section)
-                runtime_specs = [
-                    (channel_runtime_name(plugin, spec.instance_id), spec)
-                    for spec in specs
-                ]
-            except Exception as exc:
-                logger.warning("Could not inspect {} channel activation: {}", name, exc)
-                continue
-            if not runtime_specs:
-                continue
-            collisions = sorted(
-                set(self._channel_runtime_specs)
-                & {runtime_name for runtime_name, _spec in runtime_specs}
-            )
-            if collisions:
-                logger.warning(
-                    "{} channel runtime name(s) are already claimed: {}",
-                    name,
-                    ", ".join(collisions),
-                )
-                continue
-            for runtime_name, spec in runtime_specs:
-                self._channel_runtime_specs[runtime_name] = (name, spec.instance_id)
-            activations[name] = (plugin, runtime_specs)
-            enabled_names.add(name)
-
-        dependency_errors = ensure_enabled_channel_dependencies(enabled_names, plugins)
-        for name, error in dependency_errors.items():
-            self._mark_channel_error(name, error)
-
-        for name, (plugin, runtime_specs) in activations.items():
-            if name in dependency_errors:
-                continue
-            try:
-                cls = plugin.load_channel_class()
-                built = [
-                    (
-                        runtime_name,
-                        self._build_channel(
-                            name,
-                            cls,
-                            spec.config,
-                            runtime_name=runtime_name,
-                        ),
-                    )
-                    for runtime_name, spec in runtime_specs
-                ]
-                for runtime_name, channel in built:
-                    self.channels[runtime_name] = channel
-                    self._channel_owners[runtime_name] = name
-                    logger.info("{} channel enabled as {}", cls.display_name, runtime_name)
-            except Exception as exc:
-                self._mark_channel_error(
-                    name,
-                    "Channel runtime could not be loaded. Check gateway logs.",
-                )
-                logger.warning("{} channel not available: {}", name, exc)
-
-        self._validate_allow_from()
-
-    def _mark_channel_error(self, owner: str, message: str) -> None:
-        self._mark_runtime_error(
-            (
-                runtime_name
-                for runtime_name, (runtime_owner, _instance_id)
-                in self._channel_runtime_specs.items()
-                if runtime_owner == owner
-            ),
-            message,
-        )
-
-    def _mark_runtime_error(self, runtime_names: Iterable[str], message: str) -> None:
-        for runtime_name in runtime_names:
-            self._channel_errors[runtime_name] = message
-
-    def _validate_allow_from(self) -> None:
-        for name, ch in self.channels.items():
-            cfg = ch.config
-            if isinstance(cfg, dict):
-                config_data = cast(dict[str, Any], cfg)
-                if "allow_from" in config_data:
-                    allow = config_data.get("allow_from")
-                else:
-                    allow = config_data.get("allowFrom")
-            else:
-                allow = getattr(cfg, "allow_from", None)
-            if allow is None:
-                # allowFrom omitted → pairing-only mode.  Unapproved senders
-                # receive a pairing code instead of being silently ignored.
-                logger.info(
-                    '"{}" has no allowFrom; unapproved users will receive a pairing code',
-                    name,
-                )
 
     def _should_send_progress(self, channel_name: str, *, tool_hint: bool = False) -> bool:
         """Return whether progress (or tool-hints) may be sent to *channel_name*."""
@@ -410,174 +267,6 @@ class ChannelManager:
                 await task
         return True
 
-    async def apply_channel_feature_action(
-        self,
-        action: str,
-        name: str,
-        instance_id: str | None = None,
-    ) -> dict[str, Any]:
-        """Apply a WebUI channel enable/disable action without restarting the gateway.
-
-        Returns a small transport-neutral result. ``handled=False`` means the
-        optional feature is not a channel and should keep the default feature
-        response semantics.
-        """
-        name = name.strip()
-        instance_id = (instance_id or "").strip() or None
-        if not name:
-            return {"handled": False}
-
-        from nanobot.channels.registry import discover_plugins
-
-        plugin = discover_plugins({name}).get(name)
-        if plugin is None:
-            return {"handled": False}
-        if "always_enabled" in plugin.capabilities:
-            return {
-                "handled": True,
-                "ok": False,
-                "requires_restart": True,
-                "message": f"{plugin.display_name} is always enabled and is applied on restart.",
-            }
-
-        from nanobot.config.loader import load_config
-
-        self.config = load_config()
-        section = self._channel_section(name, default_enabled=plugin.default_enabled)
-        channel_setup_spec(name, plugin=plugin)
-        instance_id = resolve_channel_action_target(instance_id)
-
-        if action == "disable":
-            runtime_name = channel_runtime_name(plugin, instance_id)
-            runtime_names = (
-                [runtime_name]
-                if self._channel_owners.get(runtime_name) == name
-                else []
-            )
-            stopped = False
-            for runtime_name in runtime_names:
-                stopped = await self._stop_channel(runtime_name) or stopped
-                self.channels.pop(runtime_name, None)
-                self._channel_owners.pop(runtime_name, None)
-            self._channel_runtime_specs.pop(runtime_name, None)
-            self._channel_errors.pop(runtime_name, None)
-            return {
-                "handled": True,
-                "ok": True,
-                "requires_restart": False,
-                "message": f"{name} channel stopped." if stopped else f"{name} channel disabled.",
-            }
-
-        if action != "enable":
-            return {"handled": True, "ok": False, "requires_restart": True}
-
-        specs = channel_instance_specs(plugin, section) if section is not None else []
-        specs = [spec for spec in specs if spec.instance_id == instance_id]
-        if not specs:
-            return {
-                "handled": True,
-                "ok": False,
-                "requires_restart": True,
-                "message": f"{name} channel config was not enabled.",
-            }
-
-        runtime_specs = [
-            (channel_runtime_name(plugin, spec.instance_id), spec)
-            for spec in specs
-        ]
-        collisions = [
-            runtime_name
-            for runtime_name, _spec in runtime_specs
-            if (
-                runtime_name in self.channels
-                and self._channel_owners.get(runtime_name) != name
-            )
-        ]
-        if collisions:
-            return {
-                "handled": True,
-                "ok": False,
-                "requires_restart": True,
-                "message": (
-                    "Channel runtime name(s) already owned by another channel: "
-                    + ", ".join(sorted(collisions))
-                ),
-            }
-        for runtime_name, spec in runtime_specs:
-            self._channel_runtime_specs[runtime_name] = (name, spec.instance_id)
-
-        try:
-            cls = plugin.load_channel_class()
-        except Exception:
-            self._mark_runtime_error(
-                (runtime_name for runtime_name, _spec in runtime_specs),
-                "Channel runtime could not be loaded. Check gateway logs.",
-            )
-            return {
-                "handled": True,
-                "ok": False,
-                "requires_restart": False,
-                "message": f"{name} channel could not be loaded. Check gateway logs.",
-            }
-
-        try:
-            built = [
-                (
-                    runtime_name,
-                    self._build_channel(
-                        name,
-                        cls,
-                        spec.config,
-                        runtime_name=runtime_name,
-                    ),
-                )
-                for runtime_name, spec in runtime_specs
-            ]
-        except Exception:
-            self._mark_runtime_error(
-                (runtime_name for runtime_name, _spec in runtime_specs),
-                "Channel runtime could not be built. Check gateway logs.",
-            )
-            logger.exception("Failed to build {} channel after settings change", name)
-            return {
-                "handled": True,
-                "ok": False,
-                "requires_restart": False,
-                "message": f"{name} channel could not be started. Check gateway logs.",
-            }
-
-        runtime_names_to_replace = {runtime_name for runtime_name, _channel in built}
-        for runtime_name in sorted(runtime_names_to_replace):
-            if runtime_name not in self.channels:
-                continue
-            await self._stop_channel(runtime_name)
-            self.channels.pop(runtime_name, None)
-            self._channel_owners.pop(runtime_name, None)
-
-        for runtime_name, channel in built:
-            self.channels[runtime_name] = channel
-            self._channel_owners[runtime_name] = name
-            self._channel_errors.pop(runtime_name, None)
-            if self._started:
-                self._start_channel_task(runtime_name, channel)
-            logger.info("{} channel applied without restart", runtime_name)
-        if self._started:
-            await asyncio.sleep(0)
-        failed = [
-            runtime_name
-            for runtime_name, _channel in built
-            if runtime_name in self._channel_errors
-        ]
-        return {
-            "handled": True,
-            "ok": not failed,
-            "requires_restart": False,
-            "message": (
-                f"{cls.display_name} channel failed to start. Check gateway logs."
-                if failed
-                else f"{cls.display_name} channel applied without restart."
-            ),
-        }
 
     async def start_all(self) -> None:
         """Start all channels and the outbound dispatcher."""
@@ -987,21 +676,14 @@ class ChannelManager:
         return self.channels.get(name)
 
     def get_status(self) -> dict[str, Any]:
-        """Return actual runtime state, including enabled runtimes that failed."""
-        owners = getattr(self, "_channel_owners", {})
-        runtime_specs = dict(getattr(self, "_channel_runtime_specs", {}))
-        for runtime_name in self.channels:
-            runtime_specs.setdefault(
-                runtime_name,
-                (owners.get(runtime_name, runtime_name), "default"),
-            )
+        """Return actual runtime state, including transports that failed to start."""
         tasks = getattr(self, "_channel_tasks", {})
         errors = getattr(self, "_channel_errors", {})
         status: dict[str, Any] = {}
-        for runtime_name, (owner, instance_id) in runtime_specs.items():
-            channel = self.channels.get(runtime_name)
-            task = tasks.get(runtime_name)
-            error = errors.get(runtime_name)
+        for name in {*self.channels, *errors}:
+            channel = self.channels.get(name)
+            task = tasks.get(name)
+            error = errors.get(name)
             running = bool(channel and channel.is_running)
             if error:
                 state = "failed"
@@ -1011,15 +693,13 @@ class ChannelManager:
                 state = "starting"
             else:
                 state = "stopped"
-            status[runtime_name] = {
+            status[name] = {
                 "enabled": True,
                 "running": running,
                 "state": state,
-                "owner": owner,
-                "instance_id": instance_id,
             }
             if error:
-                status[runtime_name]["error"] = error
+                status[name]["error"] = error
         return status
 
     @property

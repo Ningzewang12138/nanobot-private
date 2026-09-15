@@ -2,9 +2,6 @@ import type {
   ApiServicePayload,
   AutomationsPayload,
   AutomationUpdatePayload,
-  ChannelConfigurePayload,
-  ChannelConnectPayload,
-  ChannelValidationPayload,
   ChatSummary,
   CliAppsPayload,
   FilePreviewPayload,
@@ -16,7 +13,6 @@ import type {
   ModelConfigurationCreate,
   ModelConfigurationUpdate,
   NetworkSafetySettingsUpdate,
-  PairingPayload,
   ProviderCreationUpdate,
   ProviderModelsPayload,
   ProviderOAuthCompletionResult,
@@ -574,123 +570,6 @@ export async function enableNanobotFeature(
     "settings.feature.enable",
     { name, ...(options.instanceId ? { instance_id: options.instanceId } : {}) },
     PACKAGE_MUTATION_TIMEOUT_MS,
-  );
-}
-
-export async function disableNanobotFeature(
-  transport: WebUIMutationTransport,
-  name: string,
-  options: { instanceId?: string } = {},
-): Promise<NanobotFeaturesPayload> {
-  return mutation<NanobotFeaturesPayload>(
-    transport,
-    "settings.feature.disable",
-    { name, ...(options.instanceId ? { instance_id: options.instanceId } : {}) },
-  );
-}
-
-export async function fetchPairingRequests(
-  token: string,
-  base: string = "",
-): Promise<PairingPayload> {
-  return request<PairingPayload>(
-    `${base}/api/settings/pairing`,
-    token,
-    undefined,
-    API_READ_TIMEOUT_MS,
-  );
-}
-
-export async function runPairingAction(
-  transport: WebUIMutationTransport,
-  action: "approve" | "deny",
-  code: string,
-): Promise<PairingPayload> {
-  return mutation<PairingPayload>(transport, `settings.pairing.${action}`, { code });
-}
-
-export async function startChannelConnect(
-  transport: WebUIMutationTransport,
-  channel: string,
-  options: {
-    domain?: string;
-    instanceId?: string;
-    mode?: "replace" | "create";
-    force?: boolean;
-  } = {},
-): Promise<ChannelConnectPayload> {
-  return mutation<ChannelConnectPayload>(
-    transport,
-    "settings.channel.connect.start",
-    {
-      channel,
-      ...(options.domain ? { domain: options.domain } : {}),
-      ...(options.instanceId ? { instance_id: options.instanceId } : {}),
-      ...(options.mode ? { mode: options.mode } : {}),
-      ...(options.force ? { force: true } : {}),
-    },
-    PACKAGE_MUTATION_TIMEOUT_MS,
-  );
-}
-
-export async function pollChannelConnect(
-  transport: WebUIMutationTransport,
-  channel: string,
-  sessionId: string,
-  params: Readonly<Record<string, string>> = {},
-): Promise<ChannelConnectPayload> {
-  const values = Object.fromEntries(
-    Object.entries(params).filter(([key]) => key !== "session_id"),
-  );
-  return mutation<ChannelConnectPayload>(
-    transport,
-    "settings.channel.connect.poll",
-    { channel, session_id: sessionId, ...values },
-    PACKAGE_MUTATION_TIMEOUT_MS,
-  );
-}
-
-export async function cancelChannelConnect(
-  transport: WebUIMutationTransport,
-  channel: string,
-  sessionId: string,
-): Promise<ChannelConnectPayload> {
-  return mutation<ChannelConnectPayload>(
-    transport,
-    "settings.channel.connect.cancel",
-    { channel, session_id: sessionId },
-  );
-}
-
-export async function configureChannel(
-  transport: WebUIMutationTransport,
-  name: string,
-  values: Record<string, string>,
-  options: { enable?: boolean; instanceId?: string } = {},
-): Promise<ChannelConfigurePayload> {
-  return mutation<ChannelConfigurePayload>(
-    transport,
-    "settings.channel.configure",
-    {
-      name,
-      values,
-      ...(options.enable !== undefined ? { enable: options.enable } : {}),
-      ...(options.instanceId ? { instance_id: options.instanceId } : {}),
-    },
-    PACKAGE_MUTATION_TIMEOUT_MS,
-  );
-}
-
-export async function validateChannel(
-  transport: WebUIMutationTransport,
-  name: string,
-  values: Record<string, string> = {},
-  options: { instanceId?: string } = {},
-): Promise<ChannelValidationPayload> {
-  return mutation<ChannelValidationPayload>(
-    transport,
-    "settings.channel.validate",
-    { name, values, ...(options.instanceId ? { instance_id: options.instanceId } : {}) },
   );
 }
 

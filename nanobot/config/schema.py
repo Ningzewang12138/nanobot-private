@@ -21,11 +21,10 @@ if TYPE_CHECKING:
 
 
 class ChannelsConfig(Base):
-    """Configuration for chat channels.
+    """Configuration for the local WebUI transport.
 
-    Built-in and plugin channel configs are stored as extra fields (dicts).
-    Each channel parses its own config in __init__.
-    Per-channel "streaming": true enables streaming output (requires send_delta impl).
+    The ``websocket`` section owns the browser-facing listener. The shared
+    delivery settings below are also used by the local terminal client.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -143,7 +142,7 @@ class AgentDefaults(Base):
     timezone_mode: Literal["auto", "manual"] = "auto"
     bot_name: str = "nanobot"  # Display name shown in CLI prompts (e.g. "{name} is thinking...")
     bot_icon: str = "🐈"  # Short icon (emoji or text) shown next to the bot name in CLI; "" to omit
-    unified_session: bool = False  # Share one session across all channels (single-user multi-device)
+    unified_session: bool = False  # Share one session across local client surfaces.
     disabled_skills: list[str] = Field(default_factory=list)  # Skill names to exclude from loading (e.g. ["summarize", "skill-creator"])
     session_ttl_minutes: int = Field(
         default=15,

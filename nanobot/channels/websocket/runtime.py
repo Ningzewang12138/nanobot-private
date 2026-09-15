@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import ipaddress
 import json
 import socket
@@ -423,7 +424,6 @@ class WebSocketChannel(BaseChannel):
         content: str,
         media: list[str] | None,
         metadata: dict[str, Any],
-        is_dm: bool,
         session_key: str | None,
         require_existing_session: bool,
     ) -> None:
@@ -433,7 +433,6 @@ class WebSocketChannel(BaseChannel):
             content=content,
             media=media,
             metadata=metadata,
-            is_dm=is_dm,
             session_key=session_key,
             require_existing_session=require_existing_session,
         )
@@ -538,14 +537,30 @@ class WebSocketChannel(BaseChannel):
     # -- Server lifecycle and connection ingress ---------------------------
 
     @staticmethod
-    def _listener_is_serving(server: Server) -> bool:
+    def _socket_is_listening(sock: Any) -> bool:
+        """Return whether one bound socket still has a live listen capability."""
+        try:
+            if sock.fileno() < 0:
+                return False
+        except OSError:
+            return False
+        try:
+            return bool(sock.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN))
+        except OSError as exc:
+            # macOS raises ENOPROTOOPT for SO_ACCEPTCONN on asyncio's wrapped
+            # transport socket. Absence of the probe is not evidence of a dead
+            # listener, so fall back to the server's own serving state.
+            if exc.errno == errno.ENOPROTOOPT:
+                return True
+            return False
+
+    @classmethod
+    def _listener_is_serving(cls, server: Server) -> bool:
         """Return whether every bound socket still has a live listen capability."""
         try:
             sockets = server.sockets
             return bool(sockets) and server.is_serving() and all(
-                sock.fileno() >= 0
-                and bool(sock.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN))
-                for sock in sockets
+                cls._socket_is_listening(sock) for sock in sockets
             )
         except OSError:
             return False
@@ -774,15 +789,12 @@ class WebSocketChannel(BaseChannel):
                 content = _parse_inbound_payload(raw)
                 if content is None:
                     continue
-                # WebSocket already authenticates at handshake time (token),
-                # so pairing is not applicable. Treat as non-DM to avoid
-                # sending pairing codes to an already-authenticated client.
+                # WebSocket already authenticates at handshake time (token).
                 await self._handle_message(
                     sender_id=client_id,
                     chat_id=default_chat_id,
                     content=content,
                     metadata={"remote": getattr(connection, "remote_address", None)},
-                    is_dm=False,
                 )
         except Exception as e:
             self.logger.debug("connection ended: {}", e)

@@ -117,7 +117,6 @@ export function settingsPayload(): SettingsPayload {
     docs: {
       version: "0.2.2",
       base_url: "https://nanobot.wiki/docs/0.2.2",
-      chat_apps_url: "https://nanobot.wiki/docs/0.2.2/getting-started/chat-apps",
       latest_url: "https://nanobot.wiki/docs/latest",
     },
   };
@@ -129,7 +128,6 @@ export function renderSettingsView(
       | "overview"
       | "appearance"
       | "apps"
-      | "channels"
       | "automations"
       | "advanced"
       | "models"

@@ -1,8 +1,7 @@
 # How to Build a Personal AI Agent with nanobot
 
 This guide builds a personal AI agent you can run locally, talk to from the
-terminal or browser, and later connect to chat apps, memory, tools, and
-automations.
+terminal or browser, and later extend with memory, tools, and automations.
 
 ## What you will build
 
@@ -15,8 +14,7 @@ automations.
 
 Use this when you want a personal AI agent that you control rather than a hosted
 chat-only interface. nanobot is useful when the agent needs local workspace
-access, tool calls, session history, memory, scheduled work, or chat app
-delivery.
+access, tool calls, session history, memory, or scheduled work.
 
 ## Install
 
@@ -52,16 +50,15 @@ sessions for longer work.
 - Keep one workspace per project or personal context.
 - Use `modelPresets` when you want stable names for fast, deep, local, or
   fallback models.
-- Keep `nanobot gateway` running for WebUI, chat apps, automations, and the
-  WebSocket channel.
+- Keep `nanobot gateway` running for the WebUI, automations, and the
+  WebSocket transport.
 - Use the Python SDK or OpenAI-compatible API when another program should call
   the agent.
 
 ## Security notes
 
 - Do not store API keys directly in shared files; use environment variables.
-- Prefer chat app pairing for first setup. Use `allowFrom` only for static
-  allowlists, and keep those lists narrow.
+- Protect a non-localhost WebUI with a WebSocket token or token issue secret.
 - Enable workspace restriction before exposing file or shell tools to other
   users.
 - Use a separate workspace for experiments that can modify files.
@@ -70,7 +67,7 @@ sessions for longer work.
 
 - `nanobot status` shows the config path, workspace path, and active model.
 - If `nanobot agent -m "Hello!"` fails, fix provider setup before opening the
-  WebUI or chat apps.
+  WebUI.
 - If the WebUI opens but does not answer, check gateway logs and provider
   credentials.
 

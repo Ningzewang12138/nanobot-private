@@ -458,8 +458,6 @@ def test_onboard_uses_explicit_config_and_workspace_paths(tmp_path, monkeypatch)
     config_path = tmp_path / "instance" / "config.json"
     workspace_path = tmp_path / "workspace"
 
-    monkeypatch.setattr("nanobot.channels.registry.discover_all", lambda: {})
-
     result = runner.invoke(
         app,
         ["onboard", "--config", str(config_path), "--workspace", str(workspace_path)],
@@ -486,8 +484,6 @@ def test_onboard_wizard_preserves_explicit_config_in_next_steps(tmp_path, monkey
         "nanobot.cli.onboard.run_onboard",
         lambda initial_config: OnboardResult(config=initial_config, should_save=True),
     )
-    monkeypatch.setattr("nanobot.channels.registry.discover_all", lambda: {})
-
     result = runner.invoke(
         app,
         ["onboard", "--wizard", "--config", str(config_path), "--workspace", str(workspace_path)],
@@ -533,29 +529,11 @@ def test_config_dump_excludes_oauth_provider_blocks():
 
 
 def test_plugins_list_uses_explicit_config(monkeypatch, tmp_path: Path):
-    from nanobot.channels.plugin import ChannelPlugin
-
     config_path = tmp_path / "config.json"
-    config_path.write_text(
-        json.dumps({"channels": {"example": {"enabled": True}}}),
-        encoding="utf-8",
-    )
-    plugin = ChannelPlugin(
-        name="example",
-        display_name="Example",
-        runtime="example.runtime:ExampleChannel",
-    )
-    monkeypatch.setattr(
-        "nanobot.channels.registry.discover_plugins",
-        lambda enabled_names=None: (
-            {"example": plugin}
-            if enabled_names is None or "example" in enabled_names
-            else {}
-        ),
-    )
+    config_path.write_text(json.dumps({}), encoding="utf-8")
     monkeypatch.setattr(
         "nanobot.optional_features.optional_dependency_groups",
-        lambda: {},
+        lambda: {"example": []},
     )
 
     result = runner.invoke(app, ["plugins", "list", "--config", str(config_path)])

@@ -1289,7 +1289,7 @@ describe("App layout", () => {
           },
           {
             id: "external-quiz",
-            name: "WeChat quiz",
+            name: "API quiz",
             enabled: true,
             protected: false,
             delete_after_run: false,
@@ -1305,7 +1305,7 @@ describe("App layout", () => {
               run_history: [],
             },
             origin: {
-              channel: "weixin",
+              channel: "api",
               title: "",
               preview: "",
             },
@@ -1342,9 +1342,8 @@ describe("App layout", () => {
     expect(screen.getAllByText("Daily repo check").length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText("Check the repo status").length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText("Release prep").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText("WeChat quiz")).toBeInTheDocument();
-    expect(screen.getByText("WeChat")).toBeInTheDocument();
-    expect(screen.queryByText("weixin:wx-chat")).not.toBeInTheDocument();
+    expect(screen.getByText("API quiz")).toBeInTheDocument();
+    expect(screen.getByText("API")).toBeInTheDocument();
     expect(screen.queryByText("memory with dream state")).not.toBeInTheDocument();
     expect(screen.getByText("heartbeat")).toBeInTheDocument();
     expect(within(sidebar).getByRole("button", { name: "Automations" })).toHaveAttribute(
@@ -1356,13 +1355,13 @@ describe("App layout", () => {
     const searchInput = within(automationsMain as HTMLElement).getByPlaceholderText(
       "Search task, message, linked chat, or schedule",
     );
-    fireEvent.change(searchInput, { target: { value: "WeChat" } });
+    fireEvent.change(searchInput, { target: { value: "API" } });
     await waitFor(() => expect(screen.queryByText("Daily repo check")).not.toBeInTheDocument());
-    expect(screen.getAllByText("WeChat quiz").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("API quiz").length).toBeGreaterThanOrEqual(1);
 
     fireEvent.change(searchInput, { target: { value: "09-23" } });
     await waitFor(() => expect(screen.queryByText("Daily repo check")).not.toBeInTheDocument());
-    expect(screen.getAllByText("WeChat quiz").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("API quiz").length).toBeGreaterThanOrEqual(1);
   });
 
   it("edits a past one-time automation without resubmitting its old schedule", async () => {
@@ -3760,55 +3759,5 @@ describe("App layout", () => {
     expect(fetchBootstrap).toHaveBeenCalledTimes(2);
     expect(updateUrlSpy).toHaveBeenCalledWith("ws://test?token=tok-2");
     unmount();
-  });
-
-  it("reuses an in-flight pairing poll when the page becomes visible again", async () => {
-    let resolvePairing!: (response: Response) => void;
-    const pendingPairing = new Promise<Response>((resolve) => {
-      resolvePairing = resolve;
-    });
-    const fetchMock = vi.fn((input: RequestInfo | URL) => (
-      String(input) === "/api/settings/pairing"
-        ? pendingPairing
-        : Promise.resolve({ ok: false, status: 404 } as Response)
-    ));
-    vi.stubGlobal("fetch", fetchMock);
-    const visibilityDescriptor = Object.getOwnPropertyDescriptor(document, "visibilityState");
-
-    const setVisibility = (state: DocumentVisibilityState) => {
-      Object.defineProperty(document, "visibilityState", {
-        configurable: true,
-        value: state,
-      });
-      document.dispatchEvent(new Event("visibilitychange"));
-    };
-
-    try {
-      render(<App />);
-      await waitFor(() => {
-        expect(fetchMock.mock.calls.filter(([input]) => (
-          String(input) === "/api/settings/pairing"
-        ))).toHaveLength(1);
-      });
-
-      act(() => setVisibility("hidden"));
-      act(() => setVisibility("visible"));
-
-      expect(fetchMock.mock.calls.filter(([input]) => (
-        String(input) === "/api/settings/pairing"
-      ))).toHaveLength(1);
-      await act(async () => {
-        resolvePairing(jsonResponse({ requests: [] }));
-        await pendingPairing;
-      });
-    } finally {
-      if (visibilityDescriptor) {
-        Object.defineProperty(document, "visibilityState", visibilityDescriptor);
-      } else {
-        delete (document as Document & {
-          visibilityState?: DocumentVisibilityState;
-        }).visibilityState;
-      }
-    }
   });
 });

@@ -15,9 +15,6 @@ from nanobot.agent.tools.image_generation import request_image_generation_reload
 from nanobot.agent.tools.mcp_oauth import MCP_OAUTH_CALLBACK_PATH
 from nanobot.api.runtime import ApiRuntime, api_runtime_paths
 from nanobot.bus.queue import MessageBus
-from nanobot.channels.registry import load_channel_plugin
-from nanobot.channels.validation import validate_channel_config
-from nanobot.pairing import approve_code, deny_code, list_pending
 from nanobot.webui import settings_capabilities as capability_domain
 from nanobot.webui import settings_contracts as contracts
 from nanobot.webui import settings_models as model_domain
@@ -67,25 +64,9 @@ from nanobot.webui.version_check import check_for_update
 
 _WEBUI_MUTATION_PAYLOAD_ATTR = "_nanobot_webui_mutation_payload"
 _WEBUI_MUTATION_REQUEST_ATTR = "_nanobot_webui_mutation_request"
-_CHANNEL_CONNECT_ACTIONS = frozenset({"start", "poll", "cancel"})
 _MCP_OAUTH_CALLBACK_URL_MAX_BYTES = 8 * 1024
 _MCP_RELOAD_TIMEOUT_SECONDS = 15.0
 _query_first = contracts.query_first
-
-
-def _channel_connect_route(path: str) -> tuple[str, str] | None:
-    prefix = "/api/settings/channels/"
-    if not path.startswith(prefix):
-        return None
-    parts = path.removeprefix(prefix).split("/")
-    if (
-        len(parts) != 3
-        or parts[1] != "connect"
-        or parts[2] not in _CHANNEL_CONNECT_ACTIONS
-    ):
-        return None
-    channel_name = parts[0].strip()
-    return (channel_name, parts[2]) if channel_name else None
 
 
 _MCP_PRESET_ACTIONS_BY_PATH = {
@@ -133,12 +114,6 @@ _SYSTEM_ROUTES = {
     "/api/settings/cli-apps/test": "cli-test",
     "/api/settings/nanobot-features": "features-list",
     "/api/settings/nanobot-features/enable": "features-enable",
-    "/api/settings/nanobot-features/disable": "features-disable",
-    "/api/settings/channels/validate": "channel-validate",
-    "/api/settings/channels/configure": "channel-configure",
-    "/api/settings/pairing": "pairing-list",
-    "/api/settings/pairing/approve": "pairing-approve",
-    "/api/settings/pairing/deny": "pairing-deny",
     "/api/settings/mcp-presets": "mcp-list",
     "/api/settings/version-check": "version-check",
     **{
@@ -170,11 +145,6 @@ _SETTINGS_MUTATION_PATHS = frozenset({
     "/api/settings/cli-apps/uninstall",
     "/api/settings/cli-apps/test",
     "/api/settings/nanobot-features/enable",
-    "/api/settings/nanobot-features/disable",
-    "/api/settings/channels/validate",
-    "/api/settings/channels/configure",
-    "/api/settings/pairing/approve",
-    "/api/settings/pairing/deny",
     "/api/settings/mcp-oauth/start",
     "/api/settings/mcp-oauth/complete",
     "/api/settings/mcp-oauth/cancel",
@@ -204,7 +174,7 @@ def _payload_query(payload: dict[str, Any]) -> QueryParams:
         key: [_query_value(value)]
         for key, value in payload.items()
         if key
-        and key not in {"authorization_response", "channel", "values"}
+        and key != "authorization_response"
     }
 
 
@@ -223,8 +193,6 @@ class WebUISettingsRouter:
         error_response: Callable[[int, str | None], Response],
         runtime_surface: str,
         runtime_capabilities: dict[str, Any],
-        channel_feature_action: Callable[..., Any] | None = None,
-        channel_runtime_status: Callable[[], dict[str, Any]] | None = None,
         mcp_runtime_status: Callable[[], Mapping[str, str]] | None = None,
         mcp_reload: Callable[[], Awaitable[dict[str, Any]]] | None = None,
         mcp_oauth_redirect_uri: Callable[[WsRequest], str] | None = None,
@@ -238,8 +206,6 @@ class WebUISettingsRouter:
         self._error_response = error_response
         self._runtime_surface = runtime_surface
         self._runtime_capabilities = runtime_capabilities
-        self._channel_feature_action = channel_feature_action
-        self._channel_runtime_status = channel_runtime_status
         self._mcp_runtime_status = mcp_runtime_status
         self._mcp_reload = mcp_reload
         self._mcp_oauth_redirect_uri = mcp_oauth_redirect_uri
@@ -292,14 +258,7 @@ class WebUISettingsRouter:
         domain_request = self._domain_request(
             connection,
             request,
-            needs_local_browser=(
-                action in {
-                    "api-start",
-                    "features-enable",
-                    "channel-configure",
-                    "channel-connect",
-                }
-            ),
+            needs_local_browser=action in {"api-start", "features-enable"},
         )
         if domain == "models":
             result = await self._models.handle(
@@ -314,19 +273,16 @@ class WebUISettingsRouter:
                 self._capability_operations(),
             )
         else:
-            channel_connect = _channel_connect_route(path)
             result = await self._system.handle(
                 action,
                 domain_request,
                 self._system_operations(),
-                channel_name=(channel_connect[0] if channel_connect else None),
-                connect_action=(channel_connect[1] if channel_connect else None),
             )
         return self._render_result(result)
 
     @staticmethod
     def is_mutation_path(path: str) -> bool:
-        return path in _SETTINGS_MUTATION_PATHS or _channel_connect_route(path) is not None
+        return path in _SETTINGS_MUTATION_PATHS
 
     @staticmethod
     def _route(path: str) -> tuple[str, str] | None:
@@ -340,8 +296,6 @@ class WebUISettingsRouter:
             return "capabilities", action
         if action := _SYSTEM_ROUTES.get(path):
             return "system", action
-        if _channel_connect_route(path) is not None:
-            return "system", "channel-connect"
         return None
 
     def _query(self, request: WsRequest) -> QueryParams:
@@ -467,17 +421,10 @@ class WebUISettingsRouter:
             nanobot_features_payload=nanobot_features_payload,
             nanobot_features_action=nanobot_features_action,
             nanobot_feature_instance_target=nanobot_feature_instance_target,
-            validate_channel_config=validate_channel_config,
-            load_channel_plugin=load_channel_plugin,
-            list_pending=list_pending,
-            approve_code=approve_code,
-            deny_code=deny_code,
             mcp_presets_action=mcp_presets_settings_action,
             reload_mcp=self._reload_mcp_runtime,
             mcp_runtime_status=self._mcp_runtime_status,
             check_for_update=check_for_update,
-            channel_feature_action=self._channel_feature_action,
-            channel_runtime_status=self._channel_runtime_status,
         )
 
     async def _apply_image_generation_runtime_change_result(
@@ -521,27 +468,6 @@ class WebUISettingsRouter:
 
     def _api_runtime(self) -> ApiRuntime:
         return ApiRuntime(paths=api_runtime_paths(self.settings.config.path))
-
-    def _save_channel_config_values(
-        self,
-        name: str,
-        raw_values: dict[str, Any],
-        instance_id: str = "default",
-    ) -> list[str]:
-        return self.settings.config.update(
-            lambda config: system_domain.save_channel_config_values(
-                config,
-                name,
-                raw_values,
-                instance_id,
-                load_channel_plugin=load_channel_plugin,
-            )
-        )
-
-    _coerce_channel_value = staticmethod(system_domain.coerce_channel_value)
-    _assign_channel_config_value = staticmethod(
-        system_domain.assign_channel_config_value
-    )
 
     def _nanobot_features_payload(self) -> dict[str, Any]:
         return nanobot_features_payload(config_path=self.settings.config.path)

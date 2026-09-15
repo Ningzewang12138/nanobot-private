@@ -44,7 +44,7 @@ so nanobot can link it to the correct session and workspace.
 
 ## Production notes
 
-- Keep the gateway running for chat apps, WebUI sessions, automations, and local
+- Keep the gateway running for WebUI sessions, automations, and local
   triggers.
 - Use stable session keys or chat sessions for work that should preserve context.
 - Keep goals bounded and explicit about done-ness.

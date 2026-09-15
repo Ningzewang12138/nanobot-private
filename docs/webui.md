@@ -18,7 +18,7 @@ nanobot webui
 ```
 
 `nanobot webui` creates the config/workspace when needed, enables the local
-WebSocket channel after confirmation, generates a WebUI bootstrap secret when
+WebSocket transport after confirmation, generates a WebUI bootstrap secret when
 one is missing, starts or joins the same on-demand gateway used by the native
 TUI, and opens the browser. With a fresh config,
 it can open before a model is configured so you can finish setup in **Settings
@@ -58,7 +58,7 @@ WebUI beyond localhost or want a browser password:
 }
 ```
 
-The WebUI is served by the WebSocket channel on port `8765` by default. The
+The WebUI is served by the WebSocket transport on port `8765` by default. The
 gateway health endpoint, `18790` by default, is not the browser UI.
 
 ## First 10 Minutes
@@ -68,7 +68,7 @@ Use the WebUI as the primary setup surface:
 1. Open **Settings → Models** and configure a provider, credential, and active model preset.
 2. Send `Hello!` in a new topic to prove the selected model works.
 3. Start a separate topic before project work, then choose the intended workspace and access mode.
-4. Add only one capability next: a chat channel in **Settings → Channels**, a web/voice/image provider in **Settings**, or an App/MCP integration in **Apps**.
+4. Add only one capability next: a web/voice/image provider in **Settings**, or an App/MCP integration in **Apps**.
 5. Restart when the WebUI shows a restart requirement, then test that capability with the smallest possible request.
 
 This path avoids hand-editing `config.json` for normal setup. Use the reference docs when you need an option the WebUI does not expose or when you manage config as code.
@@ -82,7 +82,6 @@ This path avoids hand-editing `config.json` for normal setup. Use the reference 
 | Workspace | Pick the project workspace before asking for file or shell work |
 | Access | Choose the access mode for local capabilities allowed by your gateway configuration |
 | Composer | Send text, images, voice input, slash commands, and `@` mentions for topics, Apps, or MCP presets |
-| Channels | Connect and validate chat platforms, install their optional support, and manage saved channel setup |
 | Apps | Install, test, update, and use local CLI App adapters and MCP presets |
 | Skills | Inspect and manage installed skills, or discover skills from supported marketplaces |
 | Automations | Review, search, run, pause, edit, and delete scheduled and local-trigger agent turns |
@@ -191,20 +190,6 @@ For image generation, configure an image provider first and then use the WebUI
 image mode from the composer. See [`image-generation.md`](./image-generation.md)
 for provider setup and output behavior.
 
-## Channels
-
-Open **Settings → Channels** to connect chat apps without assembling JSON by hand. Search for a platform, open its setup panel, and follow the fields or QR flow shown for that channel. The guided setup can:
-
-- install missing optional channel support when the WebUI is running locally;
-- collect platform credentials while preserving previously saved values;
-- handle supported QR-based login flows;
-- validate the connection and show actionable setup errors;
-- tell you when the gateway needs to restart.
-
-The platform itself may still require you to create a bot, enable event permissions, copy a token, or configure a webhook. Use [`chat-apps.md`](./chat-apps.md) for those platform-side prerequisites and for manual JSON/reference options.
-
-Test a new channel with a private DM. When a supported channel sends a pairing code, the WebUI surfaces the pending request so you can approve the sender. Keep access narrow; do not use a wildcard allowlist unless public access is intentional.
-
 ## Apps
 
 Open Apps from the sidebar to review and manage installable capabilities. The
@@ -226,7 +211,7 @@ default **Ready** view shows only capabilities that can be used immediately:
   field for pasting the complete localhost callback URL.
 
 Apps intentionally does not list nanobot runtime support packages such as
-`api` or `bedrock`. Those packages enable providers, servers, or channels; they
+`api` or `bedrock`. Those packages enable providers or servers; they
 are not tools that can be attached to a turn with `@`. Manage them from
 **System**, **Models**, or **Web**. PDF and common Office document readers are
 included in nanobot and activate automatically when a file is attached. The
@@ -269,7 +254,7 @@ your agent.
 ## Automations
 
 Automations are agent turns that run later in a linked topic. Create them from
-the topic or channel where they are supposed to run so nanobot keeps the
+the topic where they are supposed to run so nanobot keeps the
 correct target context. When an automation runs, it normally delivers the
 result back to that topic.
 
@@ -303,7 +288,7 @@ Search accepts plain text and field filters such as `name:backup`,
 
 An automation without a linked topic cannot be enabled or run from the WebUI,
 because nanobot would not know where to deliver the scheduled turn. Recreate it
-from the target topic or channel so the automation has complete context.
+from the target topic so the automation has complete context.
 
 Local triggers do not have a WebUI "Run now" action because each run needs a
 message. Use the copied `nanobot trigger ...` command and replace `"message"`
@@ -313,7 +298,7 @@ with the content that should be delivered.
 
 Settings is the control surface for browser-local and gateway-backed
 runtime configuration. Use it to review or adjust model presets, providers,
-image generation, voice transcription, web tools, chat channels, Apps,
+image generation, voice transcription, web tools, Apps,
 Automations, Skills, runtime identity, and advanced safety controls.
 
 Some settings take effect immediately. Runtime settings that affect the gateway
@@ -326,7 +311,7 @@ immediately for the current browser and do not change gateway configuration.
 ## LAN Access
 
 To open the WebUI from another device on the same network, bind the WebSocket
-channel to all interfaces and set a token or token issue secret:
+transport to all interfaces and set a token or token issue secret:
 
 ```json
 {

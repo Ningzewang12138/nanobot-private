@@ -34,7 +34,7 @@ The published wheel already includes the WebUI bundle. You only need the
 nanobot webui
 ```
 
-The launcher checks setup, enables the local WebSocket channel after
+The launcher checks setup, enables the local WebSocket transport after
 confirmation, starts the gateway, and opens the browser.
 
 When nanobot edits a file, the WebUI activity timeline can show the changed
@@ -61,7 +61,7 @@ outside the workspace when the gateway allows it.
 
 ## Troubleshooting
 
-- The WebUI is served by the WebSocket channel on port `8765` by default.
+- The WebUI is served by the WebSocket transport on port `8765` by default.
 - The gateway health endpoint is separate from the browser UI.
 - If the page opens but messages fail, check provider setup with
   `nanobot agent -m "Hello!"`.

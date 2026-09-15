@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Use this page to isolate where a failure lives. Start with the smallest surface that proves the most: local CLI first, then gateway, then WebUI or chat apps.
+Use this page to isolate where a failure lives. Start with the smallest surface that proves the most: local CLI first, then gateway, then the WebUI.
 
 ## Fast Diagnosis Order
 
@@ -25,9 +25,9 @@ This separates failures into layers:
 | `nanobot --version` | Install and shell command discovery |
 | `nanobot status` | Config path, workspace, environment references, and active provider/model configuration |
 | `nanobot agent -m "Hello!"` | Config loading, provider/model access, workspace writes, and agent loop |
-| `nanobot gateway` | Channel startup, cron system jobs, heartbeat, WebUI/WebSocket, and health endpoint |
+| `nanobot gateway` | Cron system jobs, heartbeat, WebUI/WebSocket, and health endpoint |
 
-If `nanobot agent -m "Hello!"` fails, fix that before debugging WebUI, Telegram, Discord, Docker, systemd, or any chat app.
+If `nanobot agent -m "Hello!"` fails, fix that before debugging the WebUI, Docker, or systemd.
 
 `nanobot status` does not call the model. If provider/model setup is incomplete, it points to
 WebUI **Settings → Models** or the CLI setup wizard, then prints the command to check again.
@@ -175,14 +175,14 @@ See [`configuration.md#langfuse-observability`](./configuration.md#langfuse-obse
 
 ## Gateway Problems
 
-`nanobot gateway` is required for WebUI, chat apps, heartbeat, Dream, and long-running channel connections.
+`nanobot gateway` is required for the WebUI, heartbeat, Dream, and long-running background work.
 
 Default ports:
 
 | Surface | Default |
 |---|---|
 | Gateway health endpoint | `http://127.0.0.1:18790/health` |
-| WebUI/WebSocket channel | `http://127.0.0.1:8765` |
+| WebUI/WebSocket transport | `http://127.0.0.1:8765` |
 | OpenAI-compatible API (`nanobot serve`) | `http://127.0.0.1:8900` |
 
 Common gateway checks:
@@ -196,53 +196,12 @@ nanobot gateway --verbose
 | Port already in use | Change `gateway.port`, `channels.websocket.port`, or the `--port` CLI flag for the relevant command. |
 | WebUI opened on `18790` but shows nothing useful | Open `8765`; `18790` is the health endpoint. |
 | Config changes ignored | Restart the gateway. |
-| Startup pauses at `Installing optional feature` | An enabled channel is missing its Python dependencies. See [Slow Optional Channel Dependency Installation](#slow-optional-channel-dependency-installation). |
 | Heartbeat never runs | Keep the gateway running, add tasks under `<workspace>/HEARTBEAT.md` -> `## Active Tasks`, and make sure `gateway.heartbeat.enabled` is true. |
 | Cron jobs disappeared after switching workspaces | Cron jobs are workspace-scoped at `<workspace>/cron/jobs.json`; check you are using the intended workspace. |
 
-### Slow Optional Channel Dependency Installation
-
-Before loading enabled channels, the gateway checks the dependencies declared by their
-channel manifests. The CLI and WebUI normally install these dependencies when a channel is
-enabled. Installation during startup is a recovery path for an enabled config whose Python
-environment no longer has the required packages, for example after manually editing the
-config, upgrading nanobot, or recreating an isolated `uv tool`/`pipx` environment. The
-gateway waits for the install so an enabled channel is not silently skipped; later starts
-skip the installation once the dependencies are present.
-
-If access to PyPI is slow in your region, configure pip to use a trusted package index. The
-installer honors the standard `PIP_INDEX_URL` environment variable, including when nanobot
-itself was installed with `uv tool`:
-
-```bash
-PIP_INDEX_URL=https://your-trusted-mirror.example/simple nanobot gateway
-```
-
-For the systemd user service created by `nanobot gateway install-service`, add a drop-in:
-
-```bash
-systemctl --user edit nanobot-gateway.service
-```
-
-```ini
-[Service]
-Environment="PIP_INDEX_URL=https://your-trusted-mirror.example/simple"
-```
-
-Then reload and restart the service:
-
-```bash
-systemctl --user daemon-reload
-systemctl --user restart nanobot-gateway.service
-```
-
-For a system-level or custom service, use `sudo systemctl edit <unit>` instead. Prefer an
-HTTPS index operated by an organization you trust, and do not put index credentials in
-commands or logs.
-
 ## WebUI Problems
 
-The packaged WebUI is served by the WebSocket channel.
+The packaged WebUI is served by the WebSocket transport.
 
 Minimal config:
 
@@ -268,7 +227,7 @@ Open:
 http://127.0.0.1:8765
 ```
 
-If accessing from another device, bind the WebSocket channel to `0.0.0.0` and set `token` or `tokenIssueSecret`. The WebSocket channel refuses public binds without a token or token issue secret.
+If accessing from another device, bind the WebSocket transport to `0.0.0.0` and set `token` or `tokenIssueSecret`. It refuses public binds without a token or token issue secret.
 
 | Symptom | Check |
 |---|---|
@@ -278,31 +237,6 @@ If accessing from another device, bind the WebSocket channel to `0.0.0.0` and se
 
 See [`webui.md#lan-access`](./webui.md#lan-access) for LAN setup and [`../webui/README.md`](../webui/README.md) for frontend development.
 
-## Chat App Problems
-
-Before debugging a chat app:
-
-```bash
-nanobot agent -m "Hello!"
-nanobot channels status
-nanobot gateway
-```
-
-Then check:
-
-| Symptom | Check |
-|---|---|
-| Bot never replies | Gateway is not running, the channel is not enabled, or the bot/app token is wrong. |
-| Unknown sender ignored | Configure `allowFrom`, pairing, or the channel-specific allow list. |
-| Telegram shows a saved configuration but cannot complete a live check | The token is saved. Confirm the gateway can reach `api.telegram.org`, or open **Settings → Channels → Telegram → Advanced → Network proxy** and enter an HTTP or SOCKS proxy. |
-| Telegram rejects the token | Copy the current token from BotFather or regenerate it. |
-| Telegram receives no messages | Confirm the channel is enabled, the gateway is running, and the sender is paired or listed in `allowFrom`. |
-| Discord replies missing | Enable Message Content intent and invite the bot with the required permissions. |
-| WhatsApp or WeChat login expired | Re-run `nanobot channels login whatsapp` or `nanobot channels login weixin`. |
-| Chat app works but WebUI does not | The provider and gateway are likely fine; debug the WebSocket channel separately. |
-
-See [`chat-apps.md`](./chat-apps.md) for channel-specific setup.
-
 ## Tool and Workspace Problems
 
 | Symptom | Check |
@@ -311,13 +245,13 @@ See [`chat-apps.md`](./chat-apps.md) for channel-specific setup.
 | Shell commands fail in Docker | Sandbox settings may need Linux capabilities; see [`deployment.md`](./deployment.md). |
 | Web fetch blocked | SSRF protection blocks unsafe targets; use `tools.ssrfWhitelist` only for trusted private networks. |
 | MCP tools missing | Check `tools.mcpServers`, server startup command, environment variables, and tool allow list. |
-| Generated artifacts are missing | Check the active workspace and channel media directory. |
+| Generated artifacts are missing | Check the active workspace and the media directory. |
 
 ## Memory and Session Problems
 
 | Symptom | Check |
 |---|---|
-| Conversation context seems wrong | Confirm the active workspace and session. WebUI chats and chat app threads may use different sessions. |
+| Conversation context seems wrong | Confirm the active workspace and session. Terminal and WebUI chats may use different sessions. |
 | Memory does not update immediately | Dream consolidation is periodic; recent turns still live in session history. |
 | Sessions disappear after changing `--config` | Sessions follow the config directory at `<config-dir>/sessions/<workspace-id>/`; use the original config path or copy that `sessions/` directory into the new config directory while nanobot is stopped. |
 | Sessions disappear after moving a workspace | Keep the workspace's `.nanobot/workspace-id` file with the move or backup. If it was lost, restore that marker from backup before starting nanobot. |
@@ -331,7 +265,7 @@ When opening an issue or asking for help, include:
 - operating system and Python version;
 - the command you ran;
 - relevant `nanobot status` output;
-- sanitized config snippets, especially provider, model, channel, and tool settings;
+- sanitized config snippets, especially provider, model, and tool settings;
 - gateway logs from `nanobot gateway --verbose`;
 - whether `nanobot agent -m "Hello!"` works.
 

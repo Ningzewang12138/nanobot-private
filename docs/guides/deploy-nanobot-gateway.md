@@ -1,7 +1,7 @@
 # How to Deploy a Long-Running nanobot AI Agent Gateway
 
 The nanobot gateway is the long-running self-hosted AI agent process that keeps
-WebUI sessions, chat apps, automations, local triggers, heartbeat jobs, Dream,
+WebUI sessions, automations, local triggers, heartbeat jobs, Dream,
 and WebSocket delivery online.
 
 ## What you will build
@@ -13,7 +13,7 @@ and WebSocket delivery online.
 
 ## When to use this
 
-Use this when nanobot should keep running after a single CLI turn. Chat apps,
+Use this when nanobot should keep running after a single CLI turn. The WebUI,
 browser sessions, background automations, local triggers, and server-side
 integrations all depend on a live gateway.
 
@@ -50,7 +50,7 @@ Open the configured WebUI URL in a browser, or run `nanobot webui` as a foregrou
 - systemd user services are useful for Linux user-level gateway deployments.
 - macOS LaunchAgent keeps the gateway alive after login.
 - Persist the active config directory's `sessions/` folder together with the workspace
-  (including `.nanobot/workspace-id`), memory files, channel login state, and generated artifacts.
+  (including `.nanobot/workspace-id`), memory files, and generated artifacts.
 - Restart the gateway after editing `config.json`.
 
 ## Security notes

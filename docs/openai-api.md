@@ -45,19 +45,15 @@ curl http://127.0.0.1:8900/v1/models \
 - Fixed model: omit `model`, or pass the same model shown by `/v1/models`
 - Streaming: set `stream=true` to receive Server-Sent Events (`text/event-stream`) with OpenAI-compatible delta chunks, terminated by `data: [DONE]`; omit or set `stream=false` for a single JSON response
 - **File uploads**: supports images, PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx) via JSON base64 or `multipart/form-data` (max 10MB per file)
-- API requests run in the synthetic `api` channel, so the `message` tool does **not** automatically deliver to Telegram/Discord/etc. To proactively send to another chat, call `message` with an explicit `channel` and `chat_id` for an enabled channel.
-
-Example tool call for cross-channel delivery from an API session:
+- API requests run in the synthetic `api` channel. To deliver a message into an open WebUI chat instead, call the `message` tool with an explicit `channel` of `websocket` and the target `chat_id`.
 
 ```json
 {
   "content": "Build finished successfully.",
-  "channel": "telegram",
-  "chat_id": "123456789"
+  "channel": "websocket",
+  "chat_id": "main"
 }
 ```
-
-If `channel` points to a channel that is not enabled in your config, nanobot will queue the outbound event but no platform delivery will occur.
 
 ## Endpoints
 

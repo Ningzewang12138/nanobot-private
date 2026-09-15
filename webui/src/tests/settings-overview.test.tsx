@@ -43,14 +43,11 @@ describe("Settings overview and appearance", () => {
     expect(screen.getAllByText(thirdPartyBrandNotice)).toHaveLength(1);
   });
 
-  it.each(["apps", "channels"] as const)(
-    "does not repeat the third-party brand notice in %s",
-    (initialSection) => {
-      renderSettingsView({ initialSection, initialSettings: settingsPayload() });
+  it("does not repeat the third-party brand notice in apps", () => {
+    renderSettingsView({ initialSection: "apps", initialSettings: settingsPayload() });
 
-      expect(screen.queryByText(thirdPartyBrandNotice)).not.toBeInTheDocument();
-    },
-  );
+    expect(screen.queryByText(thirdPartyBrandNotice)).not.toBeInTheDocument();
+  });
 
   it("publishes the latest settings payload to the shell", async () => {
     const payload = settingsPayload();

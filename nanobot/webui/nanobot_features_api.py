@@ -4,10 +4,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from nanobot.channels.registry import load_channel_plugin
 from nanobot.optional_features import (
     OptionalFeatureError,
-    disable_optional_feature,
     enable_optional_feature,
     optional_features_payload,
 )
@@ -49,22 +47,6 @@ def nanobot_features_action(
             name,
             config_path=config_path,
             allow_install=allow_install,
-            instance_id=instance_id,
-        )
-    if action == "disable":
-        try:
-            plugin = load_channel_plugin(name)
-        except ImportError:
-            plugin = None
-        if plugin is not None and "always_enabled" in plugin.capabilities:
-            raise OptionalFeatureError(
-                f"The {plugin.display_name} channel cannot be disabled from WebUI. "
-                f"Use `nanobot plugins disable {name}` from a terminal if you need to disable it.",
-                status=400,
-            )
-        return disable_optional_feature(
-            name,
-            config_path=config_path,
             instance_id=instance_id,
         )
     raise OptionalFeatureError(f"unknown feature action '{action}'", status=404)

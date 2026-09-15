@@ -410,14 +410,6 @@ class TestProviderChannelInfo:
         assert "openai_codex" not in names
         assert "github_copilot" not in names
 
-    def test_get_channel_names_returns_dict(self):
-        from nanobot.cli.onboard import _get_channel_names
-
-        names = _get_channel_names()
-        assert isinstance(names, dict)
-        # Should include at least some channels
-        assert len(names) >= 0
-
     def test_get_provider_info_returns_valid_structure(self):
         from nanobot.cli.onboard import _get_provider_info
 
@@ -1700,59 +1692,6 @@ class TestMainMenuUpdate:
         assert rows["Status"] == "DeepSeek API key missing"
         assert rows["WebSocket channel"] == "enabled"
 
-    def test_configure_login_channel_defaults_to_login(self, monkeypatch):
-        """The channel wizard should start login before exposing advanced fields."""
-        from nanobot.channels.base import BaseChannel
-
-        config = Config()
-        calls: dict[str, Any] = {}
-
-        class LoginConfig(BaseModel):
-            enabled: bool = False
-
-        class LoginChannel(BaseChannel):
-            name = "loginchat"
-            display_name = "Login Chat"
-
-            async def login(self, force: bool = False) -> bool:
-                calls["force"] = force
-                return True
-
-            async def start(self) -> None:
-                pass
-
-            async def stop(self) -> None:
-                pass
-
-            async def send(self, msg) -> None:
-                pass
-
-        def fail_configure(*_args, **_kwargs):
-            raise AssertionError("Default action should run login, not open advanced fields")
-
-        monkeypatch.setattr(onboard_wizard, "_get_channel_names", lambda: {"loginchat": "Login Chat"})
-        monkeypatch.setattr(
-            onboard_wizard,
-            "_get_channel_config_class",
-            lambda channel: LoginConfig if channel == "loginchat" else None,
-        )
-        monkeypatch.setattr(
-            onboard_wizard,
-            "_get_channel_class",
-            lambda channel: LoginChannel if channel == "loginchat" else None,
-        )
-        monkeypatch.setattr(
-            onboard_wizard,
-            "_select_with_back",
-            lambda *_args, **_kwargs: onboard_wizard._CHANNEL_LOGIN_CHOICE,
-        )
-        monkeypatch.setattr(onboard_wizard, "_configure_pydantic_model", fail_configure)
-
-        onboard_wizard._configure_channel(config, "loginchat")
-
-        loginchat = getattr(config.channels, "loginchat")
-        assert loginchat["enabled"] is True
-        assert calls == {"force": False}
 
     def test_main_menu_dispatch_includes_channel_common(self):
         """Advanced menu dispatch should route [H] to Channel Common."""
@@ -1862,7 +1801,6 @@ class TestMainMenuUpdate:
         # Suppress summary output but still call _pause
         monkeypatch.setattr(onboard_wizard, "_print_summary_panel", lambda *a, **kw: None)
         monkeypatch.setattr(onboard_wizard, "_get_provider_names", lambda: {})
-        monkeypatch.setattr(onboard_wizard, "_get_channel_names", lambda: {})
 
         result = run_onboard(initial_config=initial_config)
 

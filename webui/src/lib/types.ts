@@ -835,7 +835,6 @@ export interface SettingsPayload {
   docs?: {
     version: string;
     base_url: string;
-    chat_apps_url: string;
     latest_url?: string;
   };
 }
@@ -1006,64 +1005,6 @@ export interface NanobotFeaturesPayload {
   };
 }
 
-type ChannelSetupStatus =
-  | "connected"
-  | "configured"
-  | "needs_setup"
-  | "invalid"
-  | "unsupported"
-  | string;
-
-type ChannelValidationCheckStatus = "pass" | "warn" | "fail" | "skipped" | string;
-
-interface ChannelValidationCheck {
-  id: string;
-  label: string;
-  status: ChannelValidationCheckStatus;
-  message?: string;
-  action_url?: string;
-}
-
-interface ChannelIdentity {
-  name?: string;
-  workspace?: string;
-  account?: string;
-  avatar_url?: string;
-}
-
-export interface ChannelValidationPayload {
-  name: string;
-  status: ChannelSetupStatus;
-  checks: ChannelValidationCheck[];
-  identity?: ChannelIdentity;
-  missing_fields: string[];
-  can_enable: boolean;
-  requires_restart: boolean;
-  checked_at?: string;
-  message?: string;
-}
-
-export interface PairingRequestInfo {
-  code: string;
-  channel: string;
-  sender_id: string;
-  created_at_ms?: number | null;
-  expires_at_ms?: number | null;
-  expires_in_seconds?: number | null;
-}
-
-export interface PairingPayload {
-  requests: PairingRequestInfo[];
-  last_action?: {
-    ok: boolean;
-    action: "approve" | "deny" | string;
-    message: string;
-    code?: string;
-    channel?: string;
-    sender_id?: string;
-  };
-}
-
 interface McpPresetField {
   name: string;
   label: string;
@@ -1158,29 +1099,6 @@ export interface McpPresetsPayload {
     checked_at?: string | null;
     error?: string | null;
   };
-}
-
-type ChannelConnectStatus = "pending" | "succeeded" | "expired" | "cancelled" | "failed";
-
-export interface ChannelConnectPayload {
-  session_id: string;
-  instance_id?: string;
-  status: ChannelConnectStatus;
-  message?: string;
-  qr_url?: string;
-  domain?: string;
-  interval_ms?: number;
-  expires_at_ms?: number;
-  app_id?: string;
-  account?: string;
-  nanobot_features?: NanobotFeaturesPayload;
-}
-
-export interface ChannelConfigurePayload {
-  name: string;
-  saved: boolean;
-  saved_keys?: string[];
-  nanobot_features?: NanobotFeaturesPayload;
 }
 
 export interface SettingsUpdate {

@@ -1,6 +1,6 @@
 # In-Chat Commands
 
-These commands work inside chat channels and interactive agent sessions:
+These commands work in the terminal client, the WebUI composer, and interactive agent sessions:
 
 | Command | Description |
 |---------|-------------|
@@ -20,24 +20,7 @@ These commands work inside chat channels and interactive agent sessions:
 | `/skill` | List enabled skills and their descriptions |
 | `/trigger` | Show local trigger usage |
 | `/trigger <name>` | Create a named local trigger for the current chat/session |
-| `/pairing` | List pending pairing requests |
-| `/pairing approve <code>` | Approve a pairing code |
-| `/pairing deny <code>` | Deny a pending pairing request |
-| `/pairing revoke <user_id>` | Revoke a previously approved user on the current channel |
-| `/pairing revoke <channel> <user_id>` | Revoke a previously approved user on a specific channel |
 | `/help` | Show available in-chat commands |
-
-## Pairing
-
-When someone sends a DM to the bot and isn't on the allowlist — whether it's a new user or an existing user on a new channel — nanobot automatically replies with a **pairing code** (like `ABCD-EFGH`) that expires in 10 minutes. To grant them access:
-
-```text
-/pairing approve ABCD-EFGH
-```
-
-To see who's waiting, use `/pairing`. To remove someone later, use `/pairing revoke <user_id>` — you can find user IDs in the `/pairing list` output.
-
-See [Configuration: Pairing](./configuration.md#pairing) for the full setup guide.
 
 ## Model Presets
 
@@ -123,7 +106,7 @@ automations, heartbeat, and gateway delivery.
 
 ## Periodic Tasks
 
-Periodic background checks are driven by `HEARTBEAT.md` in your workspace (`~/.nanobot/workspace/HEARTBEAT.md`). When `nanobot gateway` starts, it registers a protected heartbeat cron job by default. Every 30 minutes, that job checks the file; if it finds tasks under `## Active Tasks`, the agent executes them and delivers only results that pass the notification gate to your most recently active chat channel. If there are no active tasks, or the result is routine with nothing useful to report, the heartbeat is skipped silently.
+Periodic background checks are driven by `HEARTBEAT.md` in your workspace (`~/.nanobot/workspace/HEARTBEAT.md`). When `nanobot gateway` starts, it registers a protected heartbeat cron job by default. Every 30 minutes, that job checks the file; if it finds tasks under `## Active Tasks`, the agent executes them and delivers only results that pass the notification gate to your most recently active chat. If there are no active tasks, or the result is routine with nothing useful to report, the heartbeat is skipped silently.
 
 Use heartbeat for recurring checks that should usually stay quiet. User-created cron jobs are different: they run as scheduled turns in the chat/session where they were created and normally deliver the result back to that channel.
 

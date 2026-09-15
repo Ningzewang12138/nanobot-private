@@ -27,7 +27,6 @@ import {
   AutomationEditDialog,
   AutomationsSettings,
 } from "@/components/settings/system/AutomationsSettings";
-import { ChannelsSettings } from "@/components/settings/system/ChannelsSettings";
 import { RuntimeSettings } from "@/components/settings/system/RuntimeSettings";
 import type { SettingsController } from "@/components/settings/useSettingsController";
 import type { SkillSummary } from "@/lib/types";
@@ -76,7 +75,6 @@ export function SettingsPage({
     beginModelPresetCreation,
     cancelModelPresetCreation,
     changeModelCallOrder,
-    channelsQuery,
     cliApps,
     cliAppsAction,
     cliAppsError,
@@ -173,7 +171,6 @@ export function SettingsPage({
     setAutomationsFilter,
     setAutomationsQuery,
     setAutomationsSort,
-    setChannelsQuery,
     setCliAppsError,
     setCliAppsMessage,
     setCustomMcpForm,
@@ -191,8 +188,6 @@ export function SettingsPage({
     setModelPresetNameError,
     setModelPresetPendingDelete,
     setNanobotFeatureConfirm,
-    setNanobotFeatures,
-    setNanobotFeaturesError,
     setNetworkSafetyForm,
     setProviderForms,
     setProviderOAuthDialogError,
@@ -369,28 +364,6 @@ export function SettingsPage({
             olostepFeature={featureCatalog.find((feature) => feature.name === "olostep")}
             olostepInstalling={nanobotFeatureAction === "enable:olostep"}
             capabilityError={nanobotFeaturesError}
-          />
-        );
-      case "channels":
-        return (
-          <ChannelsSettings
-            token={token}
-            nanobotFeatures={nanobotFeatures}
-            loading={nanobotFeaturesLoading}
-            query={channelsQuery}
-            actionKey={nanobotFeatureAction}
-            chatAppsDocsUrl={settings.docs?.chat_apps_url}
-            showBrandLogos={localPrefs.brandLogos}
-            error={nanobotFeaturesError}
-            requiresRestartPending={pendingRestartSections.runtime}
-            onQueryChange={setChannelsQuery}
-            onAction={handleNanobotFeatureAction}
-            onFeaturesUpdate={setNanobotFeatures}
-            onDismissStatus={() => {
-              setNanobotFeaturesError(null);
-            }}
-            onRestart={restartViaSettingsSurface}
-            isRestarting={isRestarting || hostEngineApplying}
           />
         );
       case "apps":
@@ -596,7 +569,7 @@ export function SettingsPage({
       <div
         className={cn(
           "min-w-0 flex-1 bg-settings-canvas [scrollbar-gutter:stable]",
-          activeSection === "channels" ? "overflow-y-auto xl:overflow-hidden" : "overflow-y-auto",
+          "overflow-y-auto",
         )}
       >
         <div
@@ -606,8 +579,7 @@ export function SettingsPage({
           className={cn(
             "mx-auto w-full animate-in fade-in-0 slide-in-from-bottom-1 px-4 py-6 duration-200 ease-out",
             "motion-reduce:animate-none sm:px-8 sm:py-8 lg:py-12",
-            activeSection === "channels" ? "max-w-[1240px] xl:px-10" : "max-w-[920px]",
-            activeSection === "channels" && "flex min-h-full flex-col xl:h-full xl:min-h-0",
+            "max-w-[920px]",
             hostChromeInset && "pt-[4.25rem] sm:pt-[4.25rem] lg:pt-[4.75rem]",
           )}
         >
@@ -644,8 +616,6 @@ export function SettingsPage({
             <div
               className={cn(
                 "space-y-5",
-                activeSection === "channels" &&
-                  "flex min-h-0 flex-1 flex-col xl:overflow-hidden",
               )}
             >
               {error ? (

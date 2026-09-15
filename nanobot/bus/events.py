@@ -25,7 +25,7 @@ RUNTIME_CONTROL_SESSION_DISCARD = "session_discard"
 class InboundMessage:
     """Message received from a chat channel."""
 
-    channel: str  # telegram, discord, slack, whatsapp
+    channel: str  # local transport identifier (for example, websocket)
     sender_id: str  # User identifier
     chat_id: str  # Chat/channel identifier
     content: str  # Message text

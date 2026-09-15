@@ -17,7 +17,6 @@ from nanobot.bus.outbound_events import (
 from nanobot.bus.queue import MessageBus
 from nanobot.channels.base import BaseChannel
 from nanobot.channels.manager import ChannelManager
-from nanobot.channels.mattermost.runtime import MattermostChannel
 from nanobot.config.schema import Config
 
 
@@ -77,7 +76,7 @@ def bus():
 @pytest.fixture
 def manager(config, bus):
     manager = ChannelManager(config, bus)
-    manager.channels["mock"] = manager._build_channel("mock", MockChannel, {})
+    manager.channels["mock"] = manager._build_channel(MockChannel, {})
     return manager
 
 
@@ -304,7 +303,6 @@ class TestProgressFiltering:
 
     def test_progress_visibility_uses_channel_overrides(self, manager, bus):
         manager.channels["mock"] = manager._build_channel(
-            "mock",
             MockChannel,
             {"sendProgress": False, "sendToolHints": False},
         )
@@ -323,8 +321,7 @@ class TestProgressFiltering:
         manager.bus = bus
 
         channel = manager._build_channel(
-            "mattermost",
-            MattermostChannel,
+            MockChannel,
             {"enabled": True},
         )
 
@@ -332,8 +329,7 @@ class TestProgressFiltering:
         assert channel.send_tool_hints is False
 
         opted_in = manager._build_channel(
-            "mattermost",
-            MattermostChannel,
+            MockChannel,
             {
                 "enabled": True,
                 "sendProgress": True,

@@ -741,7 +741,7 @@ Use inline fallback objects only when a model is not worth naming as a preset:
 
 ## Quick Checks
 
-Run these before debugging a chat app:
+Run these before debugging the gateway or WebUI:
 
 ```bash
 nanobot status
@@ -756,6 +756,6 @@ If `nanobot agent -m "Hello!"` fails:
 | model not found | Model ID does not exist for the selected provider or gateway |
 | connection refused | Local provider server is not running or `apiBase` points to the wrong port |
 | provider not found | The active preset uses a misspelled provider; use registry names such as `openrouter`, `anthropic`, `ollama`, `vllm`, `lm_studio` |
-| works in CLI but not chat app | Provider is fine; debug gateway/channel setup in [`chat-apps.md`](./chat-apps.md) or [`troubleshooting.md`](./troubleshooting.md) |
+| works in CLI but not in the WebUI | Provider is fine; debug gateway/WebUI setup in [`webui.md`](./webui.md) or [`troubleshooting.md`](./troubleshooting.md) |
 
 For the complete provider table and advanced provider-specific notes, see [`configuration.md#providers`](./configuration.md#providers).

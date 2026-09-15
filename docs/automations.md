@@ -7,7 +7,7 @@ when nanobot should do work without someone actively typing: reminders,
 recurring checks, nightly summaries, CI follow-ups, local script reports, or
 webhook-driven events.
 
-Create automations from the chat channel or WebUI topic where the
+Create automations from the terminal session or WebUI topic where the
 result should appear. That lets nanobot keep the right session history,
 workspace, and reply target.
 

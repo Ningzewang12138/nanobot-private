@@ -1,6 +1,5 @@
 """Interactive onboarding questionnaire for nanobot."""
 
-import asyncio
 import json
 import types
 from collections.abc import Callable, Iterable, Sized
@@ -124,8 +123,6 @@ _UI_TEXT = "#A9B7C6"
 _UI_MUTED = "#80868B"
 _UI_SUCCESS = "#6AAB73"
 _PROMPT_ESCAPE_TIMEOUT_SECONDS = 0.05
-_CHANNEL_LOGIN_CHOICE = "Login with QR/link"
-_CHANNEL_ADVANCED_CHOICE = "Edit advanced settings"
 
 
 def _get_questionary() -> Any:
@@ -1309,161 +1306,13 @@ def _configure_providers(config: Config) -> None:
 # --- Channel Configuration ---
 
 
-@lru_cache(maxsize=1)
-def _get_channel_info() -> dict[str, tuple[str, type[BaseModel]]]:
-    """Get channel info (display name + config class) from channel modules."""
-    import importlib
-
-    from nanobot.channels.registry import discover_all
-
-    result: dict[str, tuple[str, type[BaseModel]]] = {}
-    for name, channel_cls in discover_all().items():
-        try:
-            mod = importlib.import_module(channel_cls.__module__)
-            config_name = channel_cls.__name__.replace("Channel", "Config")
-            config_cls = getattr(mod, config_name, None)
-            if config_cls and isinstance(config_cls, type) and issubclass(config_cls, BaseModel):
-                display_name = getattr(channel_cls, "display_name", name.capitalize())
-                result[name] = (display_name, config_cls)
-        except Exception:
-            logger.warning("Failed to load channel module: {}", name)
-    return result
-
-
-def _get_channel_names() -> dict[str, str]:
-    """Get channel display names."""
-    return {name: info[0] for name, info in _get_channel_info().items()}
-
-
-def _get_channel_config_class(channel: str) -> type[BaseModel] | None:
-    """Get channel config class."""
-    entry = _get_channel_info().get(channel)
-    return entry[1] if entry else None
-
-
-def _get_channel_class(channel: str) -> type[Any] | None:
-    """Get channel implementation class."""
-    from nanobot.channels.registry import discover_all
-
-    return discover_all().get(channel)
-
-
-def _channel_supports_login(channel_cls: type[Any] | None) -> bool:
-    """Return True when a channel overrides BaseChannel.login."""
-    if channel_cls is None:
-        return False
-    from nanobot.channels.base import BaseChannel
-
-    return getattr(channel_cls, "login", None) is not BaseChannel.login
-
-
-def _run_channel_login(
-    config: Config,
-    channel_name: str,
-    model: BaseModel,
-    display_name: str,
-) -> bool:
-    """Run a channel's interactive login and enable it only on success."""
-    channel_cls = _get_channel_class(channel_name)
-    if channel_cls is None:
-        console.print(f"[red]Unknown channel: {channel_name}[/red]")
-        return False
-    if not _channel_supports_login(channel_cls):
-        return False
-
-    if hasattr(model, "enabled"):
-        setattr(model, "enabled", True)
-
-    console.print(f"[{_UI_ACCENT}]Starting {display_name} login...[/]")
-    try:
-        channel = channel_cls(model, bus=None)
-        success = asyncio.run(channel.login(force=False))
-    except KeyboardInterrupt:
-        console.print("\n[dim]Login cancelled.[/dim]")
-        return False
-    except Exception as exc:
-        logger.exception("{} login failed", display_name)
-        console.print(f"[red]{display_name} login failed:[/red] {exc}")
-        return False
-
-    if not success:
-        console.print(f"[yellow]! {display_name} login did not complete; channel was not enabled[/yellow]")
-        return False
-
-    setattr(config.channels, channel_name, model.model_dump(by_alias=True, exclude_none=True))
-    console.print(f"[{_UI_SUCCESS}]{display_name} enabled[/]")
-    return True
-
-
-def _configure_channel(config: Config, channel_name: str) -> None:
-    """Configure a single channel."""
-    channel_dict = getattr(config.channels, channel_name, None)
-    if channel_dict is None:
-        channel_dict = {}
-        setattr(config.channels, channel_name, channel_dict)
-
-    display_name = _get_channel_names().get(channel_name, channel_name)
-    config_cls = _get_channel_config_class(channel_name)
-
-    if config_cls is None:
-        console.print(f"[red]No configuration class found for {display_name}[/red]")
-        return
-
-    model = config_cls.model_validate(channel_dict) if channel_dict else config_cls()
-
-    channel_cls = _get_channel_class(channel_name)
-    if _channel_supports_login(channel_cls):
-        action = _select_with_back(
-            f"Configure {display_name}:",
-            [_CHANNEL_LOGIN_CHOICE, _CHANNEL_ADVANCED_CHOICE, "<- Back"],
-            default=_CHANNEL_LOGIN_CHOICE,
-        )
-        if action is _BACK_PRESSED or action is None or action == "<- Back":
-            return
-        if action == _CHANNEL_LOGIN_CHOICE:
-            _run_channel_login(config, channel_name, model, display_name)
-            return
-
-    updated_channel = _configure_pydantic_model(
-        model,
-        display_name,
-    )
-    if updated_channel is not None:
-        new_dict = updated_channel.model_dump(by_alias=True, exclude_none=True)
-        setattr(config.channels, channel_name, new_dict)
-
-
-def _configure_channels(config: Config) -> None:
-    """Configure chat channels."""
-    channel_names = list(_get_channel_names().keys())
-    choices = channel_names + ["<- Back"]
-
-    last_choice: str | None = None
-    while True:
-        try:
-            console.clear()
-            _show_section_header("Chat Channels", "Select a channel to configure connection settings")
-            answer = _select_with_back(
-                "Select channel:", choices, default=last_choice
-            )
-
-            if answer is _BACK_PRESSED or answer is None or answer == "<- Back":
-                break
-
-            # Type guard: answer is now guaranteed to be a string
-            assert isinstance(answer, str)
-            last_choice = answer
-            _configure_channel(config, answer)
-        except KeyboardInterrupt:
-            console.print("\n[dim]Returning to main menu...[/dim]")
-            break
 
 
 # --- General Settings ---
 
 _SETTINGS_SECTIONS: dict[str, tuple[str, str, set[str] | None]] = {
     "Agent Settings": ("Agent Defaults", "Configure default model, temperature, and behavior", None),
-    "Channel Common": ("Channel Common", "Configure cross-channel behavior: progress, tool hints, retries", None),
+    "Channel Common": ("Local UI Streaming", "Configure local WebUI progress, tool hints, and retries", None),
     "API Server": ("API Server", "Configure OpenAI-compatible API endpoint", None),
     "Gateway": ("Gateway Settings", "Configure server host, port", None),
     "Tools": ("Tools Settings", "Configure web search, shell exec, and other tools", {"mcp_servers"}),
@@ -1548,21 +1397,16 @@ def _show_summary(config: Config) -> None:
         provider_rows.append((display, status))
     _print_summary_panel(provider_rows, "LLM Providers")
 
-    # Channels
-    channel_rows: list[tuple[str, str]] = []
-    for name, display in _get_channel_names().items():
-        channel = getattr(config.channels, name, None)
-        if channel:
-            enabled = (
-                cast(dict[str, Any], channel).get("enabled", False)
-                if isinstance(channel, dict)
-                else getattr(channel, "enabled", False)
-            )
-            status = f"[{_UI_SUCCESS}]enabled[/]" if enabled else f"[{_UI_MUTED}]disabled[/]"
-        else:
-            status = f"[{_UI_MUTED}]not configured[/]"
-        channel_rows.append((display, status))
-    _print_summary_panel(channel_rows, "Chat Channels")
+    websocket = getattr(config.channels, "websocket", {}) or {}
+    websocket_enabled = (
+        cast(dict[str, Any], websocket).get("enabled", True)
+        if isinstance(websocket, dict)
+        else getattr(websocket, "enabled", True)
+    )
+    _print_summary_panel(
+        [("WebUI transport", f"[{_UI_SUCCESS}]enabled[/]" if websocket_enabled else f"[{_UI_MUTED}]disabled[/]")],
+        "Local Clients",
+    )
 
     # Model Presets
     preset_rows: list[tuple[str, str]] = []
@@ -1573,7 +1417,7 @@ def _show_summary(config: Config) -> None:
     # Settings sections
     for title, model in [
         ("Agent Settings", config.agents.defaults),
-        ("Channel Common", config.channels),
+        ("Local UI Streaming", config.channels),
         ("API Server", config.api),
         ("Gateway", config.gateway),
         ("Tools", config.tools),
@@ -1897,13 +1741,10 @@ def _enable_quick_start_websocket_defaults(config: Config) -> bool:
             return False
         break
 
-    config_cls = _get_channel_config_class("websocket")
-    if config_cls is None:
-        console.print("[red]No configuration class found for websocket[/red]")
-        return False
+    from nanobot.channels.websocket.runtime import WebSocketConfig
 
     current: Any = getattr(config.channels, "websocket", None) or {}
-    model = config_cls.model_validate(current)
+    model = WebSocketConfig.model_validate(current)
     if hasattr(model, "enabled"):
         setattr(model, "enabled", True)
     if hasattr(model, "token_issue_secret"):
@@ -2022,7 +1863,6 @@ def _configure_advanced_settings(config: Config) -> None:
     choices = [
         "[P] LLM Provider",
         "[M] Model Presets",
-        "[C] Chat Channel",
         "[H] Channel Common",
         "[A] Agent Settings",
         "[I] API Server",
@@ -2052,7 +1892,6 @@ def _configure_advanced_settings(config: Config) -> None:
         _advanced_dispatch: dict[str, Callable[[], None]] = {
             "[P] LLM Provider": lambda: _configure_providers(config),
             "[M] Model Presets": lambda: _configure_model_presets(config),
-            "[C] Chat Channel": lambda: _configure_channels(config),
             "[H] Channel Common": lambda: _configure_general_settings(config, "Channel Common"),
             "[A] Agent Settings": lambda: _configure_general_settings(config, "Agent Settings"),
             "[I] API Server": lambda: _configure_general_settings(config, "API Server"),

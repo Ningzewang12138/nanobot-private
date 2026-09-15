@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from nanobot.config.schema import Config
 from nanobot.webui.settings_system import (
-    coerce_channel_value,
     system_settings_payload,
     update_agent_system_settings,
 )
@@ -35,10 +34,3 @@ def test_system_domain_owns_runtime_dto_and_agent_updates(tmp_path) -> None:
     assert set(payload) == {"runtime", "usage", "advanced", "version", "docs"}
 
 
-def test_system_domain_validates_channel_field_values() -> None:
-    assert coerce_channel_value("allow_from", "alice, bob", "list") == [
-        "alice",
-        "bob",
-    ]
-    assert coerce_channel_value("enabled", "yes", "bool") is True
-    assert coerce_channel_value("port", "8765", "int") == 8765

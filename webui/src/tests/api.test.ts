@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   cancelMcpOAuth,
-  configureChannel,
   completeMcpOAuth,
   completeProviderOAuth,
   createModelConfiguration,
@@ -36,7 +35,6 @@ import {
   loginProviderOAuth,
   logoutProviderOAuth,
   migrateModelConfigurations,
-  disableNanobotFeature,
   enableNanobotFeature,
   runAutomationAction,
   runCliAppAction,
@@ -46,9 +44,6 @@ import {
   startApiService,
   startMcpOAuth,
   stopApiService,
-  cancelChannelConnect,
-  pollChannelConnect,
-  startChannelConnect,
   updateAutomation,
   updateSidebarState,
   updateImageGenerationSettings,
@@ -60,7 +55,6 @@ import {
   updateSettings,
   updateSkillEnabled,
   updateWebSearchSettings,
-  validateChannel,
 } from "@/lib/api";
 
 const requestMutation = vi.fn();
@@ -194,69 +188,6 @@ describe("webui API helpers", () => {
       expect.objectContaining({
         headers: { Authorization: "Bearer tok" },
       }),
-    );
-  });
-
-  it("validates channel settings with form values", async () => {
-    await validateChannel(
-      mutationTransport,
-      "slack",
-      { "channels.slack.botToken": "xoxb-test" },
-      { instanceId: "default" },
-    );
-
-    expect(requestMutation).toHaveBeenCalledWith(
-      "settings.channel.validate",
-      {
-        name: "slack",
-        instance_id: "default",
-        values: { "channels.slack.botToken": "xoxb-test" },
-      },
-      20_000,
-    );
-    expect(fetch).not.toHaveBeenCalled();
-  });
-
-  it("configures channels through the authenticated WebSocket", async () => {
-    await configureChannel(
-      mutationTransport,
-      "discord",
-      { "channels.discord.token": "saved-secret" },
-      { enable: true },
-    );
-
-    expect(requestMutation).toHaveBeenCalledWith(
-      "settings.channel.configure",
-      {
-        name: "discord",
-        enable: true,
-        values: { "channels.discord.token": "saved-secret" },
-      },
-      150_000,
-    );
-    expect(fetch).not.toHaveBeenCalled();
-  });
-
-  it("serializes channel QR connect request envelopes", async () => {
-    await startChannelConnect(mutationTransport, "weixin", { force: true });
-    expect(requestMutation).toHaveBeenLastCalledWith(
-      "settings.channel.connect.start",
-      { channel: "weixin", force: true },
-      150_000,
-    );
-
-    await pollChannelConnect(mutationTransport, "weixin", "session+/=");
-    expect(requestMutation).toHaveBeenLastCalledWith(
-      "settings.channel.connect.poll",
-      { channel: "weixin", session_id: "session+/=" },
-      150_000,
-    );
-
-    await cancelChannelConnect(mutationTransport, "weixin", "session+/=");
-    expect(requestMutation).toHaveBeenLastCalledWith(
-      "settings.channel.connect.cancel",
-      { channel: "weixin", session_id: "session+/=" },
-      20_000,
     );
   });
 
@@ -828,18 +759,11 @@ describe("webui API helpers", () => {
       }),
     );
 
-    await enableNanobotFeature(mutationTransport, "matrix");
+    await enableNanobotFeature(mutationTransport, "langfuse");
     expect(requestMutation).toHaveBeenLastCalledWith(
       "settings.feature.enable",
-      { name: "matrix" },
+      { name: "langfuse" },
       150_000,
-    );
-
-    await disableNanobotFeature(mutationTransport, "matrix");
-    expect(requestMutation).toHaveBeenLastCalledWith(
-      "settings.feature.disable",
-      { name: "matrix" },
-      20_000,
     );
   });
 

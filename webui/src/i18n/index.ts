@@ -2,11 +2,6 @@ import i18n, { type InitOptions } from "i18next";
 import { initReactI18next } from "react-i18next";
 
 import {
-  channelLocaleNamespaces,
-  channelLocaleResources,
-} from "@/channel-plugins/locale-registry";
-
-import {
   applyDocumentLocale,
   defaultLocale,
   fallbackLocale,
@@ -55,9 +50,9 @@ async function loadLocaleResources(
   const loader = commonLoaders.get(locale);
   if (!loader) throw new Error(`No common locale loader registered for '${locale}'`);
 
-  const pending = Promise.all([loader(), channelLocaleResources(locale)])
-    .then(([common, channels]) => {
-      const resource: LocaleResource = { common: common.default, ...channels };
+  const pending = loader()
+    .then((common) => {
+      const resource: LocaleResource = { common: common.default };
       resources[locale] = resource;
       if (i18n.isInitialized) {
         for (const [namespace, messages] of Object.entries(resource)) {
@@ -97,7 +92,7 @@ export async function initializeI18n(): Promise<typeof i18n> {
         lng: initialLocale,
         fallbackLng: fallbackLocale,
         defaultNS: "common",
-        ns: ["common", ...channelLocaleNamespaces()],
+        ns: ["common"],
         interpolation: {
           escapeValue: false,
         },

@@ -17,7 +17,6 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import { channelUiPresentation } from "@/channel-plugins/registry";
 import { SETTINGS_SEARCH_INPUT_CLASS } from "@/components/settings/shared/SettingsControls";
 import { AppsActionButton } from "@/components/settings/system/AppsSettings";
 import { Button } from "@/components/ui/button";
@@ -1380,7 +1379,7 @@ function automationChannelLabel(
 
 function automationChannelDisplayName(channel: string): string | undefined {
   const key = channel.trim().toLowerCase();
-  return channelUiPresentation(key)?.displayName ?? HOST_AUTOMATION_CHANNEL_LABELS[key];
+  return HOST_AUTOMATION_CHANNEL_LABELS[key];
 }
 
 function formatAutomationSchedule(
